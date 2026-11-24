@@ -411,6 +411,7 @@ pub async fn edit(cx: &Cx) -> topcoat::Result<impl View> {
             .map(|link| link.citation_id)
             .collect::<Vec<_>>();
         add_citation_dialog(
+            title: "Add a new citation to this note",
             open_sig: add_citation_dialog_open.clone(),
             exclude: citation_ids,
             form_attrs: attributes! {

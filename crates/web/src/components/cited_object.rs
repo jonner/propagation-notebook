@@ -128,17 +128,14 @@ pub async fn add_citation_dialog(
     open_sig: Signal<bool>,
     #[default] exclude: Vec<u64>,
     #[default] form_attrs: Attributes,
+    title: &'static str,
 ) -> topcoat::Result<impl View> {
     let add_citation_form_id = element_id(cx);
     Ok(view! {
         dialog(
             open: $(open_sig.get()),
             dialog_content(
-                dialog_header(
-                    dialog_title(
-                        "Add a new citation for this taxon propagation procedure"
-                    )
-                )
+                dialog_header(dialog_title((title)))
                 add_citation_form(
                     attrs: attributes! { id=(&add_citation_form_id) (form_attrs) },
                     exclude: exclude

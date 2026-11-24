@@ -7,13 +7,13 @@ use libpropagation::{
 use serde::Deserialize;
 use strum::IntoEnumIterator;
 use topcoat::{
-    context::{Cx, memoize},
+    context::{Cx, memoize, try_context},
     icon::icon,
     metadata::Metadata,
     router::{
-        Slot,
+        Body, Method, Slot, StatusCode,
         content::Form,
-        error::{SeeOther, see_other},
+        error::{RouterErrorExt, SeeOther, rewrite, see_other},
         href, layout, page, path_param, route,
     },
     runtime::{Event, signal},
@@ -25,10 +25,10 @@ use crate::{
     Subtitle,
     actions::{Action, ActionItemType},
     assets::mdi,
-    citation::citation_id,
     components::{
         action_menu::action_menu,
         alert_dialog::alert_dialog,
+        badge::{BadgeVariant, badge},
         button::*,
         card::*,
         citations::citation_list,
@@ -47,6 +47,7 @@ use crate::{
 };
 
 path_param!(pub propagation_id: u64 else bad_request);
+path_param!(pub citation_id: u64 else bad_request);
 
 #[layout(
     "/admin/propagation",
@@ -115,6 +116,58 @@ struct PropagationProcedureParams {
     notes: Option<String>,
 }
 
+impl From<&PropagationProcedure> for PropagationProcedureParams {
+    fn from(value: &PropagationProcedure) -> Self {
+        Self {
+            name: value.name.clone(),
+            r#type: value.r#type,
+            instructions: value.instructions.clone(),
+            notes: value.notes.clone(),
+        }
+    }
+}
+
+impl PropagationProcedureParams {
+    fn validate(&self) -> Option<PropagationProcedureParamErrors> {
+        let mut errors = PropagationProcedureParamErrors::default();
+
+        if self.name.trim().is_empty() {
+            errors.name = Some("Procedure name is required".to_string());
+        }
+        if self.instructions.trim().is_empty() {
+            errors.instructions = Some("Instructions are required".to_string());
+        }
+
+        if errors.is_empty() {
+            None
+        } else {
+            Some(errors)
+        }
+    }
+}
+
+#[derive(Deserialize, Debug, Default, Clone)]
+struct PropagationProcedureParamErrors {
+    pub name: Option<String>,
+    pub r#type: Option<String>,
+    pub instructions: Option<String>,
+    pub notes: Option<String>,
+}
+
+impl PropagationProcedureParamErrors {
+    fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.r#type.is_none()
+            && self.instructions.is_none()
+            && self.notes.is_none()
+    }
+}
+
+struct PropagationProcedureRejected {
+    form: PropagationProcedureParams,
+    errors: PropagationProcedureParamErrors,
+}
+
 #[route(POST "/admin/propagation/{propagation_id}")]
 pub async fn do_modify(
     cx: &Cx,
@@ -122,6 +175,19 @@ pub async fn do_modify(
 ) -> topcoat::Result<SeeOther> {
     let _user = require_user_with_permission(cx, PermissionCode::PropagationEdit).await?;
     let id = *propagation_id(cx)?;
+
+    if let Some(errors) = params.validate() {
+        return Err(rewrite(
+            href!(modify, propagation_id: id).resolve(cx),
+            Body::empty(),
+        )
+        .method(Method::GET)
+        .with(PropagationProcedureRejected {
+            form: params,
+            errors,
+        })
+        .into());
+    }
 
     PropagationProcedure::update_by_id(id)
         .name(params.name)
@@ -144,6 +210,16 @@ pub async fn do_create(
     Form(params): Form<PropagationProcedureParams>,
 ) -> topcoat::Result<SeeOther> {
     let _user = require_user_with_permission(cx, PermissionCode::PropagationCreate).await?;
+
+    if let Some(errors) = params.validate() {
+        return Err(rewrite(href!(new).resolve(cx), Body::empty())
+            .method(Method::GET)
+            .with(PropagationProcedureRejected {
+                form: params,
+                errors,
+            })
+            .into());
+    }
 
     let proc = PropagationProcedure::create()
         .name(params.name)
@@ -169,43 +245,79 @@ async fn propagation_procedure_form(
     #[default] mut attrs: Attributes,
     #[default] child: Child<'_>,
 ) -> topcoat::Result<impl View> {
+    let rejected = try_context::<PropagationProcedureRejected>(cx);
+    let errors = rejected.map(|r| &r.errors);
+    let params = rejected
+        .map(|r| r.form.clone())
+        .or_else(|| procedure.map(PropagationProcedureParams::from));
+
     Ok(view! {
+        if rejected.is_some() {
+            (StatusCode::UNPROCESSABLE_ENTITY)
+        }
         <form class=(class!("flex flex-col gap-6", attrs.remove("class"))) (attrs)>
             field_set(
                 field(
                     field_label("Procedure Name")
+                    field_description("A short name for this propagation procedure.")
                     input(
                         attrs: attributes! {
                             name="procedure_name"
                             type="text"
-                            value=(procedure.map(|p| &p.name))
+                            value=(params.as_ref().map(|p| &p.name))
                         }
                     )
+                    if let Some(msg) = errors.and_then(|e| e.name.as_ref()) {
+                        field_error((msg))
+                    }
                 )
                 field(
                     field_label("Procedure type")
+                    field_description(
+                        "The stage of propagation that these instructions apply to."
+                    )
                     select(
                         attrs: attributes! { name="procedure_type" },
                         for t in ProcedureType::iter() {
-                            <option value=(serde_plain::to_string(&t)?)>
+                            <option
+                                value=(serde_plain::to_string(&t)?)
+                                if params.as_ref().is_some_and(|p| p.r#type == t) {
+                                    selected=(true)
+                                }
+                            >
                                 (t.to_string())
                             </option>
                         }
                     )
+                    if let Some(msg) = errors.and_then(|e| e.r#type.as_ref()) {
+                        field_error((msg))
+                    }
                 )
                 field(
                     field_label("Instructions")
-                    textarea(
-                        attrs: attributes! { name="procedure_instructions" },
-                        (procedure.map(|p| &p.instructions))
+                    field_description(
+                        "Shared guidance that applies to every taxon using this procedure."
                     )
+                    textarea(
+                        attrs: attributes! { name="procedure_instructions" rows="8" },
+                        (params.as_ref().map(|p| &p.instructions))
+                    )
+                    if let Some(msg) = errors.and_then(|e| e.instructions.as_ref()) {
+                        field_error((msg))
+                    }
                 )
                 field(
                     field_label("Additional Notes")
-                    textarea(
-                        attrs: attributes! { name="procedure_notes" },
-                        (procedure.and_then(|p| p.notes.as_ref()))
+                    field_description(
+                        "Optional context, caveats, or other notes about this procedure."
                     )
+                    textarea(
+                        attrs: attributes! { name="procedure_notes" rows="5" },
+                        (params.as_ref().and_then(|p| p.notes.as_ref()))
+                    )
+                    if let Some(msg) = errors.and_then(|e| e.notes.as_ref()) {
+                        field_error((msg))
+                    }
                 )
             )
             (child)
@@ -217,84 +329,93 @@ async fn propagation_procedure_form(
     "/admin/propagation/{propagation_id}",
     with(Metadata::from_fn(
         async |cx| {
-            let id = propagation_id(cx)?;
-            Ok(Metadata::new().subtitle(format!("Edit Propagation Procedure {id}")))
+            let procedure = propagation_procedure(cx).await?;
+            Ok(Metadata::new().subtitle(format!("Edit {}", procedure.name)))
         },
     )),
     with(Crumb::new(async |cx| Ok((propagation_id(cx)?.to_string(), None))))
 )]
 pub async fn modify(cx: &Cx) -> topcoat::Result<impl View> {
     let _user = require_user_with_permission(cx, PermissionCode::PropagationEdit).await?;
-    let id = *propagation_id(cx)?;
-    let propagation = PropagationProcedure::filter_by_id(id)
-        .include(PropagationProcedure::fields().citation_links().citation())
-        .one()
-        .exec(&mut db(cx))
-        .await?;
+    let procedure = propagation_procedure(cx).await?;
 
     let delete_citation_data = signal(cx, || None::<(u64, String)>);
     let add_citation_dialog_open = signal(cx, || false);
 
     Ok(view! {
-        <hgroup>
-            crumbs()
-            <h1>"Edit a Propagation Procedure"</h1>
-        </hgroup>
-        cited_object_layout(
-            cited_object_main_content(
-                card_content(
-                    propagation_procedure_form(
-                        procedure: Some(&propagation),
-                        attrs: attributes! {
-                            method="POST"
-                            action=(href!(do_modify, propagation_id: id))
-                        },
-                        button("Update")
+        <div class="flex flex-col gap-6">
+            <section>
+                <hgroup>
+                    crumbs()
+                    <div class="flex flex-wrap items-center gap-3">
+                        <h1 class="mb-0">"Edit a Propagation Procedure"</h1>
+                        badge(
+                            variant: BadgeVariant::Secondary,
+                            (procedure.r#type.to_string())
+                        )
+                    </div>
+                    <p class="text-muted-foreground">
+                        "Update the shared details and citations for this propagation procedure."
+                    </p>
+                </hgroup>
+            </section>
+            cited_object_layout(
+                cited_object_main_content(
+                    card_header(card_title("Procedure details"))
+                    card_content(
+                        propagation_procedure_form(
+                            procedure: Some(&procedure),
+                            attrs: attributes! {
+                                method="POST"
+                                action=(href!(do_modify, propagation_id: procedure.id))
+                            },
+                            button("Save changes")
+                        )
                     )
                 )
-            )
-            cited_object_citation_section(
-                title: "Citations",
-                let citations = propagation.citation_links.get();
-                for citation_link in citations {
-                    let citation = citation_link.citation.get();
+                cited_object_citation_section(
+                    title: "Citations",
+                    let citations = procedure.citation_links.get();
+                    for citation_link in citations {
+                        let citation = citation_link.citation.get();
+                        cited_object_citation_item(
+                            let citation_data = (citation.id, citation.format_cse());
+                            <span class="text-muted-foreground">
+                                (citation.id)
+                                "."
+                            </span>
+                            <span class="text-wrap">(citation.format_cse())</span>
+                            button(
+                                size: ButtonSize::Sm,
+                                variant: ButtonVariant::Destructive,
+                                attrs: attributes! {
+                                    @click=$(|e: Event| {
+                                        e.prevent_default();
+                                        delete_citation_data.set(Some(citation_data));
+                                    })
+                                },
+                                icon(data: mdi::REMOVE)
+                            )
+                        )
+                    }
                     cited_object_citation_item(
-                        let citation_data = (citation.id, citation.format_cse());
-                        <span class="text-muted-foreground">
-                            (citation.id)
-                            "."
-                        </span>
-                        <span class="text-wrap">(citation.format_cse())</span>
                         button(
                             size: ButtonSize::Sm,
-                            variant: ButtonVariant::Destructive,
+                            variant: ButtonVariant::Outline,
                             attrs: attributes! {
                                 @click=$(|e: Event| {
                                     e.prevent_default();
-                                    delete_citation_data.set(Some(citation_data));
+                                    add_citation_dialog_open.set(true);
                                 })
                             },
-                            icon(data: mdi::REMOVE)
+                            icon(data: mdi::ADD)
                         )
+                        <span>"Add citation"</span>
                     )
-                }
-                cited_object_citation_item(
-                    button(
-                        size: ButtonSize::Sm,
-                        variant: ButtonVariant::Outline,
-                        attrs: attributes! {
-                            @click=$(|e: Event| {
-                                e.prevent_default();
-                                add_citation_dialog_open.set(true);
-                            })
-                        },
-                        icon(data: mdi::ADD)
-                    )
-                    <span>"Add citation"</span>
                 )
             )
-        )
-        let citation_ids = propagation
+        </div>
+        let citation_ids = procedure
             .citation_links
             .get()
             .iter()
@@ -305,8 +426,9 @@ pub async fn modify(cx: &Cx) -> topcoat::Result<impl View> {
             exclude: citation_ids,
             form_attrs: attributes! {
                 method="POST"
-                action=(href!(add_citation, propagation_id: propagation.id))
-            }
+                action=(href!(add_citation, propagation_id: procedure.id))
+            },
+            title: "Add a new citation for this propagation procedure"
         )
         remove_citation_dialog(
             remove_signal: delete_citation_data.clone(),
@@ -318,7 +440,7 @@ pub async fn modify(cx: &Cx) -> topcoat::Result<impl View> {
                         |d|
                             href!(
                                 remove_citation,
-                                propagation_id: propagation.id,
+                                propagation_id: procedure.id,
                                 citation_id: d.0,
                             ),
                     ))
@@ -326,7 +448,7 @@ pub async fn modify(cx: &Cx) -> topcoat::Result<impl View> {
             remove_citation_dialog_context(
                 remove_citation_dialog_context_item(
                     item_term("Propagation Procedure")
-                    item_value((format!("{}: {}", propagation.id, propagation.name)))
+                    item_value((format!("{}: {}", procedure.id, procedure.name)))
                 )
             )
         )
@@ -344,6 +466,9 @@ pub async fn new(cx: &Cx) -> topcoat::Result<impl View> {
         <hgroup>
             crumbs()
             <h1>"New Propagation Procedure"</h1>
+            <p class="text-muted-foreground">
+                "Create a reusable procedure with instructions that can be shared across taxa."
+            </p>
         </hgroup>
         propagation_procedure_form(
             procedure: None,
@@ -358,9 +483,11 @@ async fn propagation_procedure(cx: &Cx) -> topcoat::Result<PropagationProcedure>
     let propagation_id = propagation_id(cx)?;
     Ok(PropagationProcedure::filter_by_id(propagation_id)
         .include(PropagationProcedure::fields().citations())
+        .include(PropagationProcedure::fields().citation_links().citation())
         .one()
         .exec(&mut db(cx))
-        .await?)
+        .await
+        .ok_or_not_found()?)
 }
 
 #[page(
