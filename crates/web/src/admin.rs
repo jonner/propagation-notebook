@@ -34,12 +34,12 @@ pub async fn admin_shell(cx: &Cx, slot: Slot<'_>) -> topcoat::Result<impl View> 
                     navigation_menu_content(
                         attrs: attributes! { class="min-w-sm" },
                         navigation_menu_link(
-                            attrs: attributes! { href=(href!(citation::admin)) },
-                            "Cited Works"
-                        )
-                        navigation_menu_link(
                             attrs: attributes! { href=(href!(propagation::list)) },
                             "Propagation Procedures"
+                        )
+                        navigation_menu_link(
+                            attrs: attributes! { href=(href!(citation::admin)) },
+                            "Cited Works"
                         )
                     )
                 )
