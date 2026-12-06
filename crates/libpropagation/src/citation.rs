@@ -16,7 +16,7 @@ pub struct Citation {
     pub title: String,
     pub url: Option<String>,
     pub author: String,
-    #[default(Some(jiff::Zoned::now().date()))]
+    #[default(Some(jiff::ZonedDateTime::now().date()))]
     pub access_date: Option<jiff::civil::Date>,
     #[auto]
     pub created_at: jiff::Timestamp,

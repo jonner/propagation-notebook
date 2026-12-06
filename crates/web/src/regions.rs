@@ -386,7 +386,9 @@ pub async fn fruiting_shell(cx: &Cx, slot: Slot<'_>) -> topcoat::Result<impl Vie
 pub(crate) async fn fruiting_soon(cx: &Cx) -> topcoat::Result<impl View> {
     let params = query_params::<HarvestParams>(cx)?;
     let region = region(cx).await?;
-    let date = params.date.unwrap_or_else(|| jiff::Zoned::now().date());
+    let date = params
+        .date
+        .unwrap_or_else(|| jiff::ZonedDateTime::now().date());
     let doy = date.day_of_year();
     let (total, starting_soon) = region
         .get_taxa(
@@ -438,7 +440,9 @@ pub(crate) async fn fruiting_soon(cx: &Cx) -> topcoat::Result<impl View> {
 pub(crate) async fn fruiting_done(cx: &Cx) -> topcoat::Result<impl View> {
     let params = query_params::<HarvestParams>(cx)?;
     let region = region(cx).await?;
-    let date = params.date.unwrap_or_else(|| jiff::Zoned::now().date());
+    let date = params
+        .date
+        .unwrap_or_else(|| jiff::ZonedDateTime::now().date());
     let doy = date.day_of_year();
     let (total, ending) = region
         .get_taxa(
@@ -490,7 +494,9 @@ pub(crate) async fn fruiting_done(cx: &Cx) -> topcoat::Result<impl View> {
 pub(crate) async fn fruiting_now(cx: &Cx) -> topcoat::Result<impl View> {
     let params = query_params::<HarvestParams>(cx)?;
     let region = region(cx).await?;
-    let date = params.date.unwrap_or_else(|| jiff::Zoned::now().date());
+    let date = params
+        .date
+        .unwrap_or_else(|| jiff::ZonedDateTime::now().date());
     let doy = date.day_of_year();
     let (total, ending) = region
         .get_taxa(

@@ -361,7 +361,7 @@ impl Taxon {
         db: &mut dyn toasty::Executor,
         name: &str,
     ) -> Result<Taxon, toasty::Error> {
-        match Taxon::get_by_complete_name(db, name).await {
+        match Taxon::filter_by_complete_name(name).one().exec(db).await {
             Ok(taxon) => Ok(taxon),
             Err(_e) => {
                 Taxon::filter(
@@ -687,7 +687,10 @@ mod itisdb {
         reporter: &mut dyn ImportProgressReporter,
     ) -> Result<(), ImportExportError> {
         // find plant kingdom
-        let plant_kingdom = itis::Kingdom::get_by_kingdom_name(&mut itisdb, "Plantae").await?;
+        let plant_kingdom = itis::Kingdom::filter_by_kingdom_name("Plantae")
+            .one()
+            .exec(&mut itisdb)
+            .await?;
         let mut tsn_to_id: HashMap<u64, u64> = HashMap::default();
         let mut tsn_to_seq: HashMap<u64, _> = HashMap::default();
         let records = toasty::sql::query(

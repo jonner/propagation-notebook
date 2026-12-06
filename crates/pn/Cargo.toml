@@ -24,7 +24,6 @@ strum = { workspace = true }
 tabled = { workspace = true }
 thiserror = { workspace = true }
 toasty = { workspace = true }
-toasty-cli = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

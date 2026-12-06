@@ -588,7 +588,7 @@ impl RegionTaxaCommands {
                 native,
                 rank,
             } => {
-                let day = jiff::Zoned::now().date().day_of_year();
+                let day = jiff::ZonedDateTime::now().date().day_of_year();
                 // include species that start harvesting in the next week
                 let start = day + 7;
                 // include species that finished harvesting a week ago

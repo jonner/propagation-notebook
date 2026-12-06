@@ -25,7 +25,7 @@ pub async fn harvest_timeline(
     #[default] current_doy: Option<i16>,
     #[default] mut attrs: Attributes,
 ) -> topcoat::Result<impl View> {
-    let cdoy = current_doy.unwrap_or_else(|| jiff::Zoned::now().date().day_of_year());
+    let cdoy = current_doy.unwrap_or_else(|| jiff::ZonedDateTime::now().date().day_of_year());
     let inactive_class = timeline.is_empty().then_some("inactive");
 
     // Compute left offset percentage for current date marker ignoring leap days

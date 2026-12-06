@@ -21,10 +21,8 @@ serde_yaml = { workspace = true }
 strum = { workspace = true }
 thiserror = { workspace = true }
 toasty = { workspace = true }
-toasty-cli = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 zxcvbn = "3.1.1"

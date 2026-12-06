@@ -350,7 +350,7 @@ impl Region {
         harvest: Option<HarvestFilter>,
     ) -> toasty::stmt::Expr<bool> {
         let mut rts_filter = RegionalTaxonStatus::fields().region_id().eq(self.id);
-        let today = jiff::Zoned::now().date().day_of_year();
+        let today = jiff::ZonedDateTime::now().date().day_of_year();
         if let Some(f) = harvest {
             rts_filter = rts_filter.and(match f {
                 HarvestFilter::ReadyNow => window_includes(today),
@@ -535,7 +535,7 @@ impl RegionalHarvestWindow {
 
     fn start_date(&self) -> Option<String> {
         self.start_doy.and_then(|d| {
-            jiff::Zoned::now()
+            jiff::ZonedDateTime::now()
                 .date()
                 .with()
                 .day_of_year(d)
@@ -547,7 +547,7 @@ impl RegionalHarvestWindow {
 
     fn end_date(&self) -> Option<String> {
         self.end_doy.and_then(|d| {
-            jiff::Zoned::now()
+            jiff::ZonedDateTime::now()
                 .date()
                 .with()
                 .day_of_year(d)

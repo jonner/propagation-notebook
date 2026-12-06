@@ -191,7 +191,9 @@ pub(crate) async fn explore(cx: &Cx) -> topcoat::Result<impl View> {
     let parent_id = match params.parent {
         Some(parent) => parent,
         None => {
-            Taxon::get_by_complete_name(&mut db, "Tracheophyta")
+            Taxon::filter_by_complete_name("Tracheophyta")
+                .one()
+                .exec(&mut db)
                 .await?
                 .id
         }
