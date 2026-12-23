@@ -655,7 +655,13 @@ pub async fn import(
         return Err(ImportExportError::TaxonomyPresent(ntaxon));
     }
     let itisdb = toasty::Db::builder()
-        .models(toasty::models!(itis::*))
+        .models(toasty::models!(
+            itis::TaxonomicUnit,
+            itis::Hierarchy,
+            itis::SynonymLink,
+            itis::Kingdom,
+            itis::Vernacular
+        ))
         .connect(taxonomy_db_uri)
         .await?;
 
