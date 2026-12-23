@@ -94,3 +94,8 @@ snapshot_name = "0017_snapshot.toml"
 id = 2659654483531425793
 name = "0018_migration.sql"
 snapshot_name = "0018_snapshot.toml"
+
+[[migrations]]
+id = 3410387707982716391
+name = "0019_add_ripeness_observations.sql"
+snapshot_name = "0019_snapshot.toml"
