@@ -1,5 +1,27 @@
 use toasty::Deferred;
 
+/// Wrapper around the real `toasty` crate that hides model inventory
+/// submissions from the standalone `toasty` CLI's schema dump.
+///
+/// The schema dump constructor collects every `DiscoverItem` linked into the
+/// artifact, regardless of which crate owns it. These models belong to the
+/// external ITIS database, not the application schema. Runtime registration
+/// still happens explicitly in `libpropagation::taxonomy::import`.
+mod toasty {
+    pub use ::toasty::*;
+
+    pub mod codegen_support {
+        pub use ::toasty::codegen_support::*;
+
+        pub mod inventory {
+            macro_rules! submit {
+                ($($tt:tt)*) => {};
+            }
+            pub(crate) use submit;
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, toasty::Embed, strum::Display)]
 pub enum Rank {
     #[column(variant = 0)]
