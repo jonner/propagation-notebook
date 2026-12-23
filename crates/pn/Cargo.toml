@@ -14,6 +14,7 @@ geojson = { workspace = true }
 inaturalist = { workspace = true}
 indicatif = { workspace = true}
 itertools = { workspace = true }
+itis = { workspace = true }
 jiff = { workspace = true }
 libpropagation = { workspace = true }
 reqwest = { workspace = true }

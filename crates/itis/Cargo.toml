@@ -7,3 +7,4 @@ edition.workspace = true
 jiff = { workspace = true }
 strum = { workspace = true }
 toasty = { workspace = true }
+libpropagation = { workspace = true }

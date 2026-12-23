@@ -143,3 +143,39 @@ pub struct Vernacular {
     pub language: String,
     pub vernacular_name: String,
 }
+
+impl From<Rank> for libpropagation::taxonomy::Rank {
+    fn from(value: Rank) -> libpropagation::taxonomy::Rank {
+        match value {
+            Rank::Unknown => libpropagation::taxonomy::Rank::Unknown,
+            Rank::Kingdom => libpropagation::taxonomy::Rank::Kingdom,
+            Rank::Subkingdom => libpropagation::taxonomy::Rank::Subkingdom,
+            Rank::Infrakingdom => libpropagation::taxonomy::Rank::Infrakingdom,
+            Rank::Superdivision => libpropagation::taxonomy::Rank::Superdivision,
+            Rank::Division => libpropagation::taxonomy::Rank::Division,
+            Rank::Subdivision => libpropagation::taxonomy::Rank::Subdivision,
+            Rank::Infradivision => libpropagation::taxonomy::Rank::Infradivision,
+            Rank::Superclass => libpropagation::taxonomy::Rank::Superclass,
+            Rank::Class => libpropagation::taxonomy::Rank::Class,
+            Rank::Subclass => libpropagation::taxonomy::Rank::Subclass,
+            Rank::Infraclass => libpropagation::taxonomy::Rank::Infraclass,
+            Rank::Superorder => libpropagation::taxonomy::Rank::Superorder,
+            Rank::Order => libpropagation::taxonomy::Rank::Order,
+            Rank::Suborder => libpropagation::taxonomy::Rank::Suborder,
+            Rank::Family => libpropagation::taxonomy::Rank::Family,
+            Rank::Subfamily => libpropagation::taxonomy::Rank::Subfamily,
+            Rank::Tribe => libpropagation::taxonomy::Rank::Tribe,
+            Rank::Subtribe => libpropagation::taxonomy::Rank::Subtribe,
+            Rank::Genus => libpropagation::taxonomy::Rank::Genus,
+            Rank::Subgenus => libpropagation::taxonomy::Rank::Subgenus,
+            Rank::Section => libpropagation::taxonomy::Rank::Section,
+            Rank::Subsection => libpropagation::taxonomy::Rank::Subsection,
+            Rank::Species => libpropagation::taxonomy::Rank::Species,
+            Rank::Subspecies => libpropagation::taxonomy::Rank::Subspecies,
+            Rank::Variety => libpropagation::taxonomy::Rank::Variety,
+            Rank::Subvariety => libpropagation::taxonomy::Rank::Subvariety,
+            Rank::Form => libpropagation::taxonomy::Rank::Form,
+            Rank::Subform => libpropagation::taxonomy::Rank::Subform,
+        }
+    }
+}
