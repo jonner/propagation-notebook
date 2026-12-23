@@ -24,6 +24,7 @@ use crate::{
     },
     context::db,
     crumb::{Crumb, crumbs},
+    observations::observation_section,
     taxa::{self, TaxaListParams},
     util::{PER_PAGE, PageState},
 };
@@ -694,5 +695,6 @@ pub async fn taxon_status(cx: &Cx) -> topcoat::Result<impl View> {
                 (rts.harvest_window.to_string())
             </div>
         </dd>
+        observation_section(taxon_id: taxon.id, region_id: region.id)
     })
 }

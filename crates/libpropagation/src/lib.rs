@@ -11,6 +11,7 @@ pub mod citation;
 pub mod cleaning;
 pub mod dto;
 pub mod error;
+pub mod observation;
 pub mod propagation;
 pub mod region;
 pub mod taxonomy;
