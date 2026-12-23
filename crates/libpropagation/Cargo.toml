@@ -10,10 +10,8 @@ directories = { workspace = true }
 futures = { workspace = true }
 geo = { workspace = true }
 geojson = { workspace = true }
-itertools = { workspace = true }
 jiff = { workspace = true }
 inaturalist = { workspace = true }
-itis = { workspace = true }
 rand = { workspace = true }
 serde = { workspace = true }
 serde_with = { workspace = true }
@@ -30,6 +28,7 @@ zxcvbn = "3.1.1"
 [dev-dependencies]
 divan = "0.1.21"
 anyhow.workspace = true
+tracing-subscriber.workspace = true
 
 
 [[bench]]
