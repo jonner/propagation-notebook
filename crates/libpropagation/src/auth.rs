@@ -350,6 +350,12 @@ pub enum PermissionCode {
     PropagationDelete,
     #[column(variant = "propagation:edit")]
     PropagationEdit,
+    #[column(variant = "observation:create")]
+    ObservationCreate,
+    #[column(variant = "observation:edit")]
+    ObservationEdit,
+    #[column(variant = "observation:delete")]
+    ObservationDelete,
 }
 
 impl std::fmt::Display for PermissionCode {
@@ -390,6 +396,9 @@ impl std::fmt::Display for PermissionCode {
                 PermissionCode::PropagationCreate => "propagation:create",
                 PermissionCode::PropagationDelete => "propagation:delete",
                 PermissionCode::PropagationEdit => "propagation:edit",
+                PermissionCode::ObservationCreate => "observation:create",
+                PermissionCode::ObservationEdit => "observation:edit",
+                PermissionCode::ObservationDelete => "observation:delete",
             }
         )
     }

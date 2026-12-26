@@ -1,4 +1,5 @@
 use libpropagation::{
+    auth::PermissionCode,
     observation::{ObservationSource, Ripeness, RipenessObservation},
     region::RegionalTaxonStatus,
 };
@@ -121,7 +122,8 @@ pub async fn observation_section(
                                 )
                                 if let Some(observer) = observation.observer.get().as_ref() {
                                     <span class="text-muted-foreground text-sm">
-                                        "Reported by " (&observer.username)
+                                        "Reported by "
+                                        (&observer.username)
                                     </span>
                                 }
                             </div>
@@ -132,7 +134,8 @@ pub async fn observation_section(
                     }
                 </ul>
             }
-            if let Some(_user) = user {
+            if let Some(user) = user
+                && user.has_permission(PermissionCode::ObservationCreate) {
                 card(
                     card_header(
                         card_title("Add an observation")
@@ -141,7 +144,11 @@ pub async fn observation_section(
                         )
                     )
                     card_content(
-                        <form method="POST" action=(create_href) class="flex flex-col gap-4">
+                        <form
+                            method="POST"
+                            action=(create_href)
+                            class="flex flex-col gap-4"
+                        >
                             field_set(
                                 field(
                                     field_label(
@@ -164,10 +171,7 @@ pub async fn observation_section(
                                         "Ripeness"
                                     )
                                     select(
-                                        attrs: attributes! {
-                                            id="ripeness-select"
-                                            name="ripeness"
-                                        },
+                                        attrs: attributes! { id="ripeness-select" name="ripeness" },
                                         for ripeness in Ripeness::iter() {
                                             <option
                                                 value=(ripeness.as_str())
@@ -193,20 +197,14 @@ pub async fn observation_section(
                                 )
                             )
                             <div>
-                                button(attrs: attributes! { type="submit" }, "Record observation")
+                                button(
+                                    attrs: attributes! { type="submit" },
+                                    "Record observation"
+                                )
                             </div>
                         </form>
                     )
                 )
-            } else {
-                <p class="text-muted-foreground">
-                    <a href=(href!(auth::login).query(auth::LoginFormParams {
-                        redirect: Some(current_page),
-                    }))>
-                        "Log in"
-                    </a>
-                    " to record a ripeness observation."
-                </p>
             }
         </section>
     })
