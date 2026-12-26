@@ -32,6 +32,7 @@ mod crumb;
 mod error;
 mod flash;
 mod home;
+mod observations;
 mod propagation;
 mod regions;
 mod shell;
