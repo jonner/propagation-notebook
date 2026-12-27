@@ -39,6 +39,7 @@ use crate::{
         pn::{origin_badge, pagination_control, taxon_icon},
     },
     context::{current_user, db, require_user_with_permission},
+    observations,
     util::{PER_PAGE, PageState, missing_content},
 };
 
@@ -804,6 +805,7 @@ pub async fn details(cx: &Cx) -> topcoat::Result<impl View> {
     let show_add_propagation = signal(cx, || false);
     let show_add_cleaning = signal(cx, || false);
     let show_add_note = signal(cx, || false);
+    let show_add_observation = signal(cx, || false);
 
     // FIXME: sorting here because toasty doesn't yet allow to order by embed enums
     let mut sorted_propagation = taxon.propagation_procedures.get().clone();
@@ -1105,7 +1107,14 @@ pub async fn details(cx: &Cx) -> topcoat::Result<impl View> {
             </section>
 
             <section>
-                <h2>"Regions"</h2>
+                <div class="flex items-baseline">
+                    <h2>"Regions"</h2>
+                    <div class="ms-auto">
+                        observations::observation_actions(
+                            open_signal: show_add_observation.clone()
+                        )
+                    </div>
+                </div>
                 <div>
                     error_boundary(
                         fallback: |e| {
@@ -1196,6 +1205,9 @@ pub async fn details(cx: &Cx) -> topcoat::Result<impl View> {
         </div>
 
         if let Some(user) = user {
+            if user.has_permission(PermissionCode::ObservationCreate) {
+                observations::add_observation_dialog(open_sig: show_add_observation)
+            }
             if user.has_permission(PermissionCode::TaxonPropagationCreate) {
                 propagation::add_propagation_procedure_dialog(
                     form_attrs: attributes! {

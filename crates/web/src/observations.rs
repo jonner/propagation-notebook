@@ -1,7 +1,7 @@
 use libpropagation::{
     auth::PermissionCode,
     observation::{ObservationSource, Ripeness, RipenessObservation},
-    region::RegionalTaxonStatus,
+    region::{Region, RegionalTaxonStatus},
 };
 use serde::Deserialize;
 use strum::IntoEnumIterator;
@@ -12,15 +12,19 @@ use topcoat::{
         error::{RouterErrorExt, SeeOther, see_other},
         href, path_param, route,
     },
-    view::{View, attributes, component, view},
+    runtime::{Event, Signal},
+    view::{View, attributes, component, element_id, view},
 };
 
 use crate::{
+    actions::{Action, ActionItemType},
     auth,
     components::{
+        action_menu::action_menu,
         badge::{BadgeVariant, badge},
-        button::button,
+        button::{ButtonVariant, button},
         card::*,
+        dialog::*,
         field::*,
         input::input,
         select::select,
@@ -28,7 +32,7 @@ use crate::{
     },
     context::{current_user, db, require_user},
     flash::{self, FlashMessage},
-    regions,
+    regions, taxa,
     util::missing_content,
 };
 
@@ -42,16 +46,28 @@ pub struct CreateObservationParams {
     pub notes: Option<String>,
 }
 
-#[route(POST "/regions/{region_id}/taxa/{taxon_id}/observations")]
-pub async fn create(
+/// Form parameters for recording an observation from the taxon details page,
+/// where the region is chosen in the form rather than in the URL.
+#[derive(Debug, Deserialize)]
+pub struct TaxonObservationParams {
+    pub region_id: u64,
+    pub observed_on: jiff::civil::Date,
+    pub ripeness: Ripeness,
+    pub notes: Option<String>,
+}
+
+/// Validates and records a locally-reported ripeness observation for a taxon
+/// in a region, then flashes a success message.
+async fn record_observation(
     cx: &Cx,
-    Form(params): Form<CreateObservationParams>,
-) -> topcoat::Result<SeeOther> {
+    taxon_id: u64,
+    region_id: u64,
+    params: CreateObservationParams,
+) -> topcoat::Result<()> {
     let user = require_user(cx).await?;
-    let region_id = *region_id(cx)?;
-    let taxon_id = *taxon_id(cx)?;
     let mut db = db(cx);
 
+    // only allow observations for taxa that actually occur in the region
     RegionalTaxonStatus::filter_by_taxon_id_and_region_id(taxon_id, region_id)
         .first()
         .exec(&mut db)
@@ -79,8 +95,51 @@ pub async fn create(
         FlashMessage::Success("Ripeness observation recorded".to_string()),
     )?;
 
+    Ok(())
+}
+
+#[route(POST "/regions/{region_id}/taxa/{taxon_id}/observations")]
+pub async fn create(
+    cx: &Cx,
+    Form(params): Form<CreateObservationParams>,
+) -> topcoat::Result<SeeOther> {
+    let region_id = *region_id(cx)?;
+    let taxon_id = *taxon_id(cx)?;
+    record_observation(cx, taxon_id, region_id, params).await?;
+
     Ok(see_other(
         href!(regions::taxon_status, region_id: region_id, taxon_id: taxon_id).resolve(cx),
+    ))
+}
+
+/// Handles observations submitted from the taxon details page dialog, where
+/// the region is picked in the form.
+#[route(POST "/taxa/{taxon_id}/observations")]
+pub async fn create_for_taxon(
+    cx: &Cx,
+    Form(params): Form<TaxonObservationParams>,
+) -> topcoat::Result<SeeOther> {
+    let taxon_id = *taxon_id(cx)?;
+    let TaxonObservationParams {
+        region_id,
+        observed_on,
+        ripeness,
+        notes,
+    } = params;
+    record_observation(
+        cx,
+        taxon_id,
+        region_id,
+        CreateObservationParams {
+            observed_on,
+            ripeness,
+            notes,
+        },
+    )
+    .await?;
+
+    Ok(see_other(
+        href!(taxa::details, taxon_id: taxon_id).resolve(cx),
     ))
 }
 
@@ -96,13 +155,176 @@ pub async fn list_observations(cx: &Cx) -> topcoat::Result<Vec<RipenessObservati
     Ok(RipenessObservation::list_for_taxon_in_region(&mut db(cx), taxon_id, region_id).await?)
 }
 
+/// Lists the regions where a taxon occurs, sorted by name.
+///
+/// Memoized so the observation action menu and dialog share a single query
+/// per request.
+#[memoize(as_ref)]
+async fn taxon_regions(cx: &Cx, taxon_id: u64) -> topcoat::Result<Vec<Region>> {
+    let mut regions = RegionalTaxonStatus::filter_by_taxon_id(taxon_id)
+        .include(RegionalTaxonStatus::fields().region())
+        .exec(&mut db(cx))
+        .await?
+        .into_iter()
+        .map(|status| status.region.get().clone())
+        .collect::<Vec<_>>();
+    regions.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(regions)
+}
+
+/// The observation date, ripeness, and notes fields shared by the
+/// region-page form and the taxon-page dialog.
+#[component]
+async fn observation_form_fields(cx: &Cx) -> topcoat::Result<impl View> {
+    let today = jiff::ZonedDateTime::now().date();
+
+    Ok(view! {
+        field(
+            field_label(
+                attrs: attributes! { for="observed-on-input" },
+                "Observation date"
+            )
+            input(
+                attrs: attributes! {
+                    id="observed-on-input"
+                    type="date"
+                    name="observed_on"
+                    value=(today.to_string())
+                    required=""
+                }
+            )
+        )
+        field(
+            field_label(
+                attrs: attributes! { for="ripeness-select" },
+                "Ripeness"
+            )
+            select(
+                attrs: attributes! { id="ripeness-select" name="ripeness" },
+                for ripeness in Ripeness::iter() {
+                    <option
+                        value=(ripeness.as_str())
+                        selected=(ripeness == Ripeness::Ripe)
+                    >
+                        (ripeness.to_string())
+                    </option>
+                }
+            )
+        )
+        field(
+            field_label(
+                attrs: attributes! { for="observation-notes-textarea" },
+                "Notes"
+            )
+            textarea(
+                attrs: attributes! {
+                    id="observation-notes-textarea"
+                    name="notes"
+                    placeholder="Optional notes about the observation"
+                }
+            )
+        )
+    })
+}
+
+/// Action menu for recording a ripeness observation from the taxon details
+/// page. Renders nothing when the taxon does not occur in any region.
+#[component]
+pub async fn observation_actions(cx: &Cx, open_signal: Signal<bool>) -> topcoat::Result<impl View> {
+    let taxon_id = *taxon_id(cx)?;
+    let regions = taxon_regions(cx, taxon_id).await?;
+    let actions = [Action {
+        name: "Add Ripeness Observation".to_string(),
+        permission: Some(PermissionCode::ObservationCreate),
+        item_type: ActionItemType::Button,
+        attrs: attributes! { @click=$(|_e: Event| open_signal.set(true)) },
+    }];
+
+    Ok(view! {
+        if !regions.is_empty() {
+            action_menu(actions: &actions)
+        }
+    })
+}
+
+/// Dialog for recording a ripeness observation from the taxon details page.
+/// Includes a region selector because the taxon page URL does not identify a
+/// region.
+#[component]
+pub async fn add_observation_dialog(cx: &Cx, open_sig: Signal<bool>) -> topcoat::Result<impl View> {
+    let taxon_id = *taxon_id(cx)?;
+    let regions = taxon_regions(cx, taxon_id).await?;
+    let form_id = element_id(cx);
+
+    Ok(view! {
+        dialog(
+            attrs: attributes! {
+                @keydown=$(|e: Event| {
+                    if e.key == "Escape" {
+                        open_sig.set(false)
+                    }
+                })
+            },
+            open: $(open_sig.get()),
+            dialog_content(
+                dialog_header(
+                    dialog_title("Record a ripeness observation for this taxon")
+                )
+                <form
+                    id=(&form_id)
+                    method="POST"
+                    action=(href!(create_for_taxon, taxon_id: taxon_id))
+                >
+                    field_set(
+                        field(
+                            field_label(
+                                attrs: attributes! { for="observation-region-select" },
+                                "Region"
+                            )
+                            select(
+                                attrs: attributes! {
+                                    id="observation-region-select"
+                                    name="region_id"
+                                    required=""
+                                },
+                                for region in regions.iter() {
+                                    <option value=(region.id.to_string())>
+                                        (&region.name)
+                                    </option>
+                                }
+                            )
+                        )
+                        observation_form_fields()
+                    )
+                </form>
+                dialog_footer(
+                    button(
+                        variant: ButtonVariant::Secondary,
+                        attrs: attributes! {
+                            @click=$(|e: Event| {
+                                e.prevent_default();
+                                open_sig.set(false)
+                            })
+                            type="button"
+                        },
+                        "Cancel"
+                    )
+                    button(
+                        attrs: attributes! { form=(&form_id) type="submit" },
+                        "Record observation"
+                    )
+                )
+            )
+        )
+    })
+}
+
 #[component]
 pub async fn observation_section(cx: &Cx) -> topcoat::Result<impl View> {
     let region_id = *region_id(cx)?;
     let taxon_id = *taxon_id(cx)?;
     let observations = list_observations(cx).await?;
     let user = current_user(cx).await;
-    let today = jiff::ZonedDateTime::now().date();
     let current_page =
         href!(regions::taxon_status, region_id: region_id, taxon_id: taxon_id).resolve(cx);
     let create_href = href!(create, region_id: region_id, taxon_id: taxon_id);
@@ -158,51 +380,7 @@ pub async fn observation_section(cx: &Cx) -> topcoat::Result<impl View> {
                             class="flex flex-col gap-4"
                         >
                             field_set(
-                                field(
-                                    field_label(
-                                        attrs: attributes! { for="observed-on-input" },
-                                        "Observation date"
-                                    )
-                                    input(
-                                        attrs: attributes! {
-                                            id="observed-on-input"
-                                            type="date"
-                                            name="observed_on"
-                                            value=(today.to_string())
-                                            required=""
-                                        }
-                                    )
-                                )
-                                field(
-                                    field_label(
-                                        attrs: attributes! { for="ripeness-select" },
-                                        "Ripeness"
-                                    )
-                                    select(
-                                        attrs: attributes! { id="ripeness-select" name="ripeness" },
-                                        for ripeness in Ripeness::iter() {
-                                            <option
-                                                value=(ripeness.as_str())
-                                                selected=(ripeness == Ripeness::Ripe)
-                                            >
-                                                (ripeness.to_string())
-                                            </option>
-                                        }
-                                    )
-                                )
-                                field(
-                                    field_label(
-                                        attrs: attributes! { for="observation-notes-textarea" },
-                                        "Notes"
-                                    )
-                                    textarea(
-                                        attrs: attributes! {
-                                            id="observation-notes-textarea"
-                                            name="notes"
-                                            placeholder="Optional notes about the observation"
-                                        }
-                                    )
-                                )
+                                observation_form_fields()
                             )
                             <div>
                                 button(
@@ -371,6 +549,79 @@ mod tests {
             .await
             .expect("observations should load");
         assert!(rows.is_empty(), "anonymous POST must not create a row");
+    }
+
+    #[tokio::test]
+    async fn recording_an_observation_from_the_taxon_page() {
+        let app = TestApp::start().await;
+        let user = app.create_user("alice").await;
+        let cookie = app.login("alice").await;
+        let (taxon_id, region_id) = app.seed_taxon_and_region().await;
+        let region = region_id.to_string();
+
+        let response = app
+            .post_form(
+                &format!("/taxa/{taxon_id}/observations"),
+                Some(&cookie),
+                &[
+                    ("region_id", region.as_str()),
+                    ("observed_on", "2026-06-15"),
+                    ("ripeness", "past"),
+                    ("notes", "seeds mostly dispersed"),
+                ],
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            location.contains(&format!("/taxa/{taxon_id}")),
+            "should redirect back to the taxon details page, got {location}"
+        );
+
+        let observations =
+            RipenessObservation::list_for_taxon_in_region(&mut app.db.clone(), taxon_id, region_id)
+                .await
+                .expect("observations should load");
+        assert_eq!(observations.len(), 1);
+        assert_eq!(observations[0].observed_on, Date::new(2026, 6, 15).unwrap());
+        assert_eq!(observations[0].ripeness, Ripeness::Past);
+        assert_eq!(observations[0].source, ObservationSource::Local);
+        assert_eq!(observations[0].observer_id, Some(user.id));
+    }
+
+    #[tokio::test]
+    async fn recording_an_observation_from_the_taxon_page_for_unknown_region_is_not_found() {
+        let app = TestApp::start().await;
+        app.create_user("alice").await;
+        let cookie = app.login("alice").await;
+        let (taxon_id, _) = app.seed_taxon_and_region().await;
+
+        let response = app
+            .post_form(
+                &format!("/taxa/{taxon_id}/observations"),
+                Some(&cookie),
+                &[
+                    ("region_id", "999"),
+                    ("observed_on", "2026-06-15"),
+                    ("ripeness", "ripe"),
+                    ("notes", ""),
+                ],
+            )
+            .await;
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let rows = RipenessObservation::all()
+            .exec(&mut app.db.clone())
+            .await
+            .expect("observations should load");
+        assert!(
+            rows.is_empty(),
+            "a region where the taxon does not occur must not create a row"
+        );
     }
 
     #[tokio::test]
