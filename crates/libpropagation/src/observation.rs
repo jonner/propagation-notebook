@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use toasty::{Db, Deferred};
 use uuid::Uuid;
 
-use crate::{auth::User, region::Region, taxonomy::Taxon};
+use crate::{auth::User, location::Location, region::Region, taxonomy::Taxon};
 
 pub mod dto;
 
@@ -72,13 +72,19 @@ impl ObservationSource {
     }
 }
 
-/// A report of fruit/seed ripeness for a taxon within a region.
+/// A report of fruit/seed ripeness for a taxon at a particular location.
 ///
 /// Observations can be entered directly by registered users or imported from
 /// an external source such as iNaturalist. Imported observations keep the
 /// external identifier so they can be deduplicated and refreshed.
+///
+/// Regions are not stored on the observation itself. Instead, the
+/// [`RipenessObservationRegion`] table caches the regions whose geometry
+/// contains the observation's location, maintained by
+/// [`RipenessObservation::resolve_regions`] (at creation time, plus a
+/// background refresh when region geometries change).
 #[derive(Debug, Clone, toasty::Model)]
-#[index(taxon_id, region_id)]
+#[index(taxon_id, location_id)]
 pub struct RipenessObservation {
     #[auto]
     #[key]
@@ -90,9 +96,9 @@ pub struct RipenessObservation {
     pub taxon: Deferred<Taxon>,
 
     #[index]
-    pub region_id: u64,
-    #[belongs_to(key=region_id, references=id)]
-    pub region: Deferred<Region>,
+    pub location_id: u64,
+    #[belongs_to(key=location_id, references=id)]
+    pub location: Deferred<Location>,
 
     /// The date the observation was made.
     pub observed_on: jiff::civil::Date,
@@ -114,39 +120,82 @@ pub struct RipenessObservation {
     #[belongs_to(key=observer_id, references=id)]
     pub observer: Deferred<Option<User>>,
 
+    /// When the cached region associations were last computed. An observation
+    /// is stale (and due for re-resolution) when this predates the newest
+    /// region update.
+    pub resolved_at: jiff::Timestamp,
+
     #[auto]
     pub created_at: jiff::Timestamp,
     #[auto]
     pub updated_at: jiff::Timestamp,
+
+    /// The regions whose geometry contains this observation's location.
+    #[has_many(pair=observation)]
+    pub regions: Deferred<Vec<RipenessObservationRegion>>,
+}
+
+/// A cached association between a ripeness observation and a region whose
+/// geometry contains the observation's location.
+#[derive(Debug, Clone, toasty::Model)]
+pub struct RipenessObservationRegion {
+    #[index]
+    #[key]
+    pub observation_id: u64,
+    #[belongs_to(key=observation_id, references=id)]
+    pub observation: Deferred<RipenessObservation>,
+
+    #[index]
+    #[key]
+    pub region_id: u64,
+    #[belongs_to(key=region_id, references=id)]
+    pub region: Deferred<Region>,
 }
 
 impl RipenessObservation {
-    /// Lists observations for a taxon in a region, newest first, with the
-    /// reporting observer loaded.
+    /// Lists observations for a taxon within a region, newest first, with the
+    /// reporting observer and location loaded.
     pub async fn list_for_taxon_in_region(
         db: &mut Db,
         taxon_id: u64,
         region_id: u64,
     ) -> Result<Vec<Self>, toasty::Error> {
-        Self::filter_by_taxon_id_and_region_id(taxon_id, region_id)
-            .include(Self::fields().observer())
-            .order_by(Self::fields().observed_on().desc())
-            .exec(db)
-            .await
+        Self::filter(
+            Self::fields().taxon_id().eq(taxon_id).and(
+                Self::fields().regions().any(
+                    RipenessObservationRegion::fields()
+                        .region_id()
+                        .eq(region_id),
+                ),
+            ),
+        )
+        .include(Self::fields().observer())
+        .include(Self::fields().location())
+        .order_by(Self::fields().observed_on().desc())
+        .exec(db)
+        .await
     }
 
     /// Lists all observations recorded within a region, newest first, with the
-    /// reporting observer loaded.
+    /// reporting observer and location loaded.
     pub async fn list_for_region(db: &mut Db, region_id: u64) -> Result<Vec<Self>, toasty::Error> {
-        Self::filter_by_region_id(region_id)
-            .include(Self::fields().observer())
-            .order_by(Self::fields().observed_on().desc())
-            .exec(db)
-            .await
+        Self::filter(
+            Self::fields().regions().any(
+                RipenessObservationRegion::fields()
+                    .region_id()
+                    .eq(region_id),
+            ),
+        )
+        .include(Self::fields().observer())
+        .include(Self::fields().location())
+        .order_by(Self::fields().observed_on().desc())
+        .exec(db)
+        .await
     }
 
     /// Lists observations for a taxon and all of its descendants, across all
-    /// regions, newest first, with the reporting observer loaded.
+    /// regions, newest first, with the reporting observer, location, and
+    /// region associations loaded.
     pub async fn list_for_taxon_hierarchy(
         db: &mut Db,
         taxon_id: u64,
@@ -158,8 +207,54 @@ impl RipenessObservation {
                 .any(Taxon::fields().id().eq(taxon_id)),
         )
         .include(Self::fields().observer())
+        .include(Self::fields().location())
+        .include(Self::fields().regions())
         .order_by(Self::fields().observed_on().desc())
         .exec(db)
         .await
+    }
+
+    /// Lists observations whose cached region associations are stale, i.e.
+    /// those resolved before the given timestamp, oldest resolution first.
+    pub async fn list_stale(
+        db: &mut Db,
+        newer_than: jiff::Timestamp,
+        limit: usize,
+    ) -> Result<Vec<Self>, toasty::Error> {
+        Self::filter(Self::fields().resolved_at().lt(newer_than))
+            .include(Self::fields().location())
+            .order_by(Self::fields().resolved_at().asc())
+            .limit(limit)
+            .exec(db)
+            .await
+    }
+
+    /// (Re)computes the cached set of regions whose geometry contains the
+    /// given location, replacing any previous associations for this
+    /// observation and recording the resolution time.
+    pub async fn resolve_regions(
+        &self,
+        db: &mut Db,
+        location: &Location,
+    ) -> Result<(), toasty::Error> {
+        let regions =
+            Region::regions_containing_point(db, location.latitude, location.longitude).await?;
+
+        RipenessObservationRegion::filter_by_observation_id(self.id)
+            .delete()
+            .exec(db)
+            .await?;
+        for region in &regions {
+            RipenessObservationRegion::create()
+                .observation_id(self.id)
+                .region_id(region.id)
+                .exec(db)
+                .await?;
+        }
+        Self::update_by_id(self.id)
+            .resolved_at(jiff::Timestamp::now())
+            .exec(db)
+            .await?;
+        Ok(())
     }
 }

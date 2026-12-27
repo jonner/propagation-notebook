@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use libpropagation::{
-    region::{QueryHarvestError, RegionalTaxonStatus, RegionalTaxonSyncTask},
+    observation::RipenessObservation,
+    region::{QueryHarvestError, Region, RegionalTaxonStatus, RegionalTaxonSyncTask},
     taxonomy::{Rank, Taxon, TaxonSyncTask},
 };
 use tracing::{debug, warn};
@@ -194,6 +195,41 @@ async fn update_taxa(mut db: toasty::Db) -> Result<(), BackgroundError> {
 }
 
 #[tracing::instrument(skip_all)]
+async fn update_observation_regions(mut db: toasty::Db) -> Result<(), BackgroundError> {
+    loop {
+        // Any region change invalidates all previously-resolved associations:
+        // an observation is stale when it was resolved before the newest
+        // region update.
+        let cutoff = Region::all()
+            .order_by(Region::fields().updated_at().desc())
+            .limit(1)
+            .exec(&mut db)
+            .await?
+            .first()
+            .map(|region| region.updated_at);
+
+        let Some(cutoff) = cutoff else {
+            // no regions exist yet; nothing to resolve
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            continue;
+        };
+
+        let stale = RipenessObservation::list_stale(&mut db, cutoff, 100).await?;
+        if stale.is_empty() {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            continue;
+        }
+        debug!("Re-resolving {} stale observation regions", stale.len());
+        for observation in &stale {
+            let location = observation.location.get();
+            if let Err(e) = observation.resolve_regions(&mut db, location).await {
+                warn!("Failed to resolve observation regions: {e}");
+            }
+        }
+    }
+}
+
+#[tracing::instrument(skip_all)]
 pub async fn background_tasks(db: toasty::Db) -> () {
     let db1 = db.clone();
     tokio::spawn(async move {
@@ -205,6 +241,13 @@ pub async fn background_tasks(db: toasty::Db) -> () {
     let db2 = db.clone();
     tokio::spawn(async move {
         if let Err(e) = update_taxa(db2.clone()).await {
+            warn!("{e}");
+        }
+    });
+
+    let db3 = db.clone();
+    tokio::spawn(async move {
+        if let Err(e) = update_observation_regions(db3.clone()).await {
             warn!("{e}");
         }
     });

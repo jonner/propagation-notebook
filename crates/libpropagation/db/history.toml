@@ -104,3 +104,13 @@ snapshot_name = "0019_snapshot.toml"
 id = 2396347090529360719
 name = "0020_migration.sql"
 snapshot_name = "0020_snapshot.toml"
+
+[[migrations]]
+id = 1508549232510448608
+name = "0021_migration.sql"
+snapshot_name = "0021_snapshot.toml"
+
+[[migrations]]
+id = 7517845205577722510
+name = "0022_migration.sql"
+snapshot_name = "0022_snapshot.toml"

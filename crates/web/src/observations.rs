@@ -1,7 +1,9 @@
 use libpropagation::{
     auth::PermissionCode,
+    location::Location,
     observation::{ObservationSource, Ripeness, RipenessObservation},
-    region::{Region, RegionalTaxonStatus},
+    region::RegionalTaxonStatus,
+    taxonomy::Taxon,
 };
 use serde::Deserialize;
 use strum::IntoEnumIterator;
@@ -9,7 +11,7 @@ use topcoat::{
     context::{Cx, memoize},
     router::{
         content::Form,
-        error::{RouterErrorExt, SeeOther, see_other},
+        error::{RouterErrorExt, SeeOther, bad_request, see_other},
         href, path_param, route,
     },
     runtime::{Event, Signal},
@@ -27,6 +29,7 @@ use crate::{
         dialog::*,
         field::*,
         input::input,
+        map::location_picker_map,
         select::select,
         textarea::textarea,
     },
@@ -39,56 +42,121 @@ use crate::{
 path_param!(region_id: u64 else bad_request);
 path_param!(taxon_id: u64 else bad_request);
 
+/// How the observation form identifies the location where the observation
+/// was made, parsed from the flat [`CreateObservationParams`] wire format.
+///
+/// The form always submits both the saved-place dropdown and the coordinate
+/// inputs, but only one path is filled in: choosing a saved place clears the
+/// coordinates, and entering coordinates (by hand, map click, or geolocation)
+/// resets the dropdown to "new location". This enum makes the valid
+/// combinations explicit; anything else is rejected.
+#[derive(Debug)]
+enum LocationChoice {
+    /// A previously-saved location, chosen from the dropdown.
+    Saved(u64),
+    /// A new location, entered as coordinates with an optional label. The
+    /// location record is created (or an existing one at the same point is
+    /// reused) automatically, so the user never has to manage locations.
+    New {
+        latitude: f64,
+        longitude: f64,
+        name: Option<String>,
+    },
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CreateObservationParams {
+    /// The id of a saved location, if one was chosen from the dropdown.
+    pub location_id: Option<u64>,
+    /// Coordinates for a new location, if one was entered.
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    /// An optional label for a new location.
+    pub location_name: Option<String>,
     pub observed_on: jiff::civil::Date,
     pub ripeness: Ripeness,
     pub notes: Option<String>,
 }
 
-/// Form parameters for recording an observation from the taxon details page,
-/// where the region is chosen in the form rather than in the URL.
-#[derive(Debug, Deserialize)]
-pub struct TaxonObservationParams {
-    pub region_id: u64,
-    pub observed_on: jiff::civil::Date,
-    pub ripeness: Ripeness,
-    pub notes: Option<String>,
+impl CreateObservationParams {
+    /// Interprets the form's location fields as a single choice.
+    fn location_choice(&self) -> Result<LocationChoice, topcoat::Error> {
+        match (self.location_id, self.latitude, self.longitude) {
+            (Some(location_id), None, None) => Ok(LocationChoice::Saved(location_id)),
+            (None, Some(latitude), Some(longitude)) => {
+                if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
+                    return Err(
+                        bad_request("Coordinates must be a valid latitude/longitude pair").into(),
+                    );
+                }
+                Ok(LocationChoice::New {
+                    latitude,
+                    longitude,
+                    name: self.location_name.clone(),
+                })
+            }
+            _ => Err(
+                bad_request("Choose a saved location or enter coordinates for a new one").into(),
+            ),
+        }
+    }
 }
 
 /// Validates and records a locally-reported ripeness observation for a taxon
-/// in a region, then flashes a success message.
+/// at a location, then flashes a success message.
+///
+/// The observation is immediately associated with every region whose
+/// geometry contains the location.
 async fn record_observation(
     cx: &Cx,
     taxon_id: u64,
-    region_id: u64,
     params: CreateObservationParams,
 ) -> topcoat::Result<()> {
     let user = require_user(cx).await?;
     let mut db = db(cx);
 
-    // only allow observations for taxa that actually occur in the region
-    RegionalTaxonStatus::filter_by_taxon_id_and_region_id(taxon_id, region_id)
-        .first()
-        .exec(&mut db)
-        .await?
+    Taxon::get_by_id(&mut db, taxon_id)
+        .await
         .ok_or_not_found()?;
+
+    let location = match params.location_choice()? {
+        LocationChoice::Saved(location_id) => {
+            let location = Location::get_by_id(&mut db, location_id)
+                .await
+                .ok_or_not_found()?;
+            // refresh the last-used timestamp so recent places are offered
+            // first
+            location.mark_used(&mut db).await?;
+            location
+        }
+        LocationChoice::New {
+            latitude,
+            longitude,
+            name,
+        } => Location::find_or_create(&mut db, latitude, longitude, name, Some(user.id)).await?,
+    };
 
     let notes = params
         .notes
         .map(|notes| notes.trim().to_string())
         .filter(|notes| !notes.is_empty());
 
-    RipenessObservation::create()
+    let observation = RipenessObservation::create()
         .taxon_id(taxon_id)
-        .region_id(region_id)
+        .location_id(location.id)
         .observed_on(params.observed_on)
         .ripeness(params.ripeness)
         .notes(notes)
         .source(ObservationSource::Local)
         .observer_id(Some(user.id))
+        .resolved_at(jiff::Timestamp::now())
         .exec(&mut db)
         .await?;
+
+    // associate the observation with every region containing its location so
+    // it shows up right away; a background task re-resolves when regions
+    // change
+    observation.resolve_regions(&mut db, &location).await?;
 
     flash::push_message(
         cx,
@@ -105,38 +173,30 @@ pub async fn create(
 ) -> topcoat::Result<SeeOther> {
     let region_id = *region_id(cx)?;
     let taxon_id = *taxon_id(cx)?;
-    record_observation(cx, taxon_id, region_id, params).await?;
+
+    // the form lives on the taxon's page for this region; the region must
+    // actually list the taxon
+    RegionalTaxonStatus::filter_by_taxon_id_and_region_id(taxon_id, region_id)
+        .first()
+        .exec(&mut db(cx))
+        .await?
+        .ok_or_not_found()?;
+
+    record_observation(cx, taxon_id, params).await?;
 
     Ok(see_other(
         href!(regions::taxon_status, region_id: region_id, taxon_id: taxon_id).resolve(cx),
     ))
 }
 
-/// Handles observations submitted from the taxon details page dialog, where
-/// the region is picked in the form.
+/// Handles observations submitted from the taxon details page dialog.
 #[route(POST "/taxa/{taxon_id}/observations")]
 pub async fn create_for_taxon(
     cx: &Cx,
-    Form(params): Form<TaxonObservationParams>,
+    Form(params): Form<CreateObservationParams>,
 ) -> topcoat::Result<SeeOther> {
     let taxon_id = *taxon_id(cx)?;
-    let TaxonObservationParams {
-        region_id,
-        observed_on,
-        ripeness,
-        notes,
-    } = params;
-    record_observation(
-        cx,
-        taxon_id,
-        region_id,
-        CreateObservationParams {
-            observed_on,
-            ripeness,
-            notes,
-        },
-    )
-    .await?;
+    record_observation(cx, taxon_id, params).await?;
 
     Ok(see_other(
         href!(taxa::details, taxon_id: taxon_id).resolve(cx),
@@ -155,21 +215,105 @@ pub async fn list_observations(cx: &Cx) -> topcoat::Result<Vec<RipenessObservati
     Ok(RipenessObservation::list_for_taxon_in_region(&mut db(cx), taxon_id, region_id).await?)
 }
 
-/// Lists the regions where a taxon occurs, sorted by name.
+/// Location entry for the observation forms: a dropdown of the user's saved
+/// places plus coordinate entry with a map picker and a geolocation button.
 ///
-/// Memoized so the observation action menu and dialog share a single query
-/// per request.
-#[memoize(as_ref)]
-async fn taxon_regions(cx: &Cx, taxon_id: u64) -> topcoat::Result<Vec<Region>> {
-    let mut regions = RegionalTaxonStatus::filter_by_taxon_id(taxon_id)
-        .include(RegionalTaxonStatus::fields().region())
-        .exec(&mut db(cx))
-        .await?
-        .into_iter()
-        .map(|status| status.region.get().clone())
-        .collect::<Vec<_>>();
-    regions.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(regions)
+/// Choosing a saved place reuses it; entering coordinates creates (or
+/// reuses) a location automatically when the form is submitted. The dropdown
+/// defaults to the most recently used place so repeat entries are a single
+/// click.
+#[component]
+async fn location_fields(cx: &Cx) -> topcoat::Result<impl View> {
+    let user = current_user(cx).await;
+    let places = match user {
+        Some(user) => Location::list_for_creator(&mut db(cx), user.id).await?,
+        None => Vec::new(),
+    };
+    let default_location = places.first().map(|place| place.id);
+
+    Ok(view! {
+        field(
+            field_label(
+                attrs: attributes! { for="obs-location-select" },
+                "Location"
+            )
+            select(
+                attrs: attributes! { id="obs-location-select" name="location_id" },
+                <option
+                    value=""
+                    selected=(default_location.is_none())
+                >
+                    "New location…"
+                </option>
+                for place in places.iter() {
+                    <option
+                        value=(place.id.to_string())
+                        selected=(default_location == Some(place.id))
+                        // coordinates for the location picker to show on
+                        // the map when this place is selected
+                        data-lat=(place.latitude.to_string())
+                        data-lon=(place.longitude.to_string())
+                    >
+                        (place.label())
+                    </option>
+                }
+            )
+        )
+        <div class="grid grid-cols-2 gap-4">
+            field(
+                field_label(
+                    attrs: attributes! { for="obs-latitude-input" },
+                    "Latitude"
+                )
+                input(
+                    attrs: attributes! {
+                        id="obs-latitude-input"
+                        type="text"
+                        inputmode="decimal"
+                        name="latitude"
+                        placeholder="e.g. 44.9778"
+                    }
+                )
+            )
+            field(
+                field_label(
+                    attrs: attributes! { for="obs-longitude-input" },
+                    "Longitude"
+                )
+                input(
+                    attrs: attributes! {
+                        id="obs-longitude-input"
+                        type="text"
+                        inputmode="decimal"
+                        name="longitude"
+                        placeholder="e.g. -93.2650"
+                    }
+                )
+            )
+        </div>
+        field(
+            field_label(
+                attrs: attributes! { for="obs-location-name-input" },
+                "Location name"
+            )
+            input(
+                attrs: attributes! {
+                    id="obs-location-name-input"
+                    type="text"
+                    name="location_name"
+                    placeholder="Optional label, e.g. \"Backyard prairie\""
+                }
+            )
+        )
+        location_picker_map()
+        <div>
+            button(
+                variant: ButtonVariant::Secondary,
+                attrs: attributes! { id="obs-geolocate-btn" type="button" },
+                "Use my current location"
+            )
+        </div>
+    })
 }
 
 /// The observation date, ripeness, and notes fields shared by the
@@ -228,11 +372,9 @@ async fn observation_form_fields(cx: &Cx) -> topcoat::Result<impl View> {
 }
 
 /// Action menu for recording a ripeness observation from the taxon details
-/// page. Renders nothing when the taxon does not occur in any region.
+/// page.
 #[component]
 pub async fn observation_actions(cx: &Cx, open_signal: Signal<bool>) -> topcoat::Result<impl View> {
-    let taxon_id = *taxon_id(cx)?;
-    let regions = taxon_regions(cx, taxon_id).await?;
     let actions = [Action {
         name: "Add Ripeness Observation".to_string(),
         permission: Some(PermissionCode::ObservationCreate),
@@ -240,20 +382,13 @@ pub async fn observation_actions(cx: &Cx, open_signal: Signal<bool>) -> topcoat:
         attrs: attributes! { @click=$(|_e: Event| open_signal.set(true)) },
     }];
 
-    Ok(view! {
-        if !regions.is_empty() {
-            action_menu(actions: &actions)
-        }
-    })
+    Ok(view! { action_menu(actions: &actions) })
 }
 
 /// Dialog for recording a ripeness observation from the taxon details page.
-/// Includes a region selector because the taxon page URL does not identify a
-/// region.
 #[component]
 pub async fn add_observation_dialog(cx: &Cx, open_sig: Signal<bool>) -> topcoat::Result<impl View> {
     let taxon_id = *taxon_id(cx)?;
-    let regions = taxon_regions(cx, taxon_id).await?;
     let form_id = element_id(cx);
 
     Ok(view! {
@@ -276,25 +411,8 @@ pub async fn add_observation_dialog(cx: &Cx, open_sig: Signal<bool>) -> topcoat:
                     action=(href!(create_for_taxon, taxon_id: taxon_id))
                 >
                     field_set(
-                        field(
-                            field_label(
-                                attrs: attributes! { for="observation-region-select" },
-                                "Region"
-                            )
-                            select(
-                                attrs: attributes! {
-                                    id="observation-region-select"
-                                    name="region_id"
-                                    required=""
-                                },
-                                for region in regions.iter() {
-                                    <option value=(region.id.to_string())>
-                                        (&region.name)
-                                    </option>
-                                }
-                            )
-                        )
                         observation_form_fields()
+                        location_fields()
                     )
                 </form>
                 dialog_footer(
@@ -350,6 +468,10 @@ pub async fn observation_section(cx: &Cx) -> topcoat::Result<impl View> {
                                     variant: BadgeVariant::Outline,
                                     (observation.source.to_string())
                                 )
+                                <span class="text-muted-foreground text-sm">
+                                    <span class="font-medium">"Location: "</span>
+                                    (observation.location.get().label())
+                                </span>
                                 if let Some(observer) = observation.observer.get().as_ref() {
                                     <span class="text-muted-foreground text-sm">
                                         "Reported by "
@@ -381,6 +503,7 @@ pub async fn observation_section(cx: &Cx) -> topcoat::Result<impl View> {
                         >
                             field_set(
                                 observation_form_fields()
+                                location_fields()
                             )
                             <div>
                                 button(
@@ -402,7 +525,7 @@ mod tests {
     use libpropagation::{
         auth::{User, hash_password},
         region::{Region, RegionCategory, RegionalHarvestWindow, RegionalTaxonStatus},
-        taxonomy::{Rank, Taxon},
+        taxonomy::{Rank, Taxon, TaxonHierarchy},
     };
     use topcoat::{
         context::BaseUrl,
@@ -417,6 +540,11 @@ mod tests {
     use super::*;
 
     const PASSWORD: &str = "correct horse battery staple";
+
+    /// The coordinates used by observation tests; the seeded region's
+    /// geometry contains this point.
+    const TEST_LAT: f64 = 44.9778;
+    const TEST_LON: f64 = -93.265;
 
     struct TestApp {
         router: Router,
@@ -460,9 +588,24 @@ mod tests {
                 .exec(&mut db)
                 .await
                 .expect("taxon should be created");
+            // the import tool normally maintains these rows; seed the
+            // self-referencing entry so hierarchy queries work
+            TaxonHierarchy::create()
+                .ancestor_id(taxon.id)
+                .descendant_id(taxon.id)
+                .depth(0)
+                .exec(&mut db)
+                .await
+                .expect("taxon hierarchy should be created");
+            // a square polygon containing TEST_LAT/TEST_LON
+            let geometry: geojson::Geometry = serde_json::from_str(
+                r#"{"type":"Polygon","coordinates":[[[-94,44],[-92,44],[-92,46],[-94,46],[-94,44]]]}"#,
+            )
+            .expect("geometry should parse");
             let region = Region::create()
                 .name("Test Region".to_string())
                 .category(RegionCategory::Other)
+                .geometry(toasty::Json(geometry))
                 .exec(&mut db)
                 .await
                 .expect("region should be created");
@@ -536,6 +679,8 @@ mod tests {
                 &format!("/regions/{region_id}/taxa/{taxon_id}/observations"),
                 None,
                 &[
+                    ("latitude", "44.9778"),
+                    ("longitude", "-93.265"),
                     ("observed_on", "2026-06-15"),
                     ("ripeness", "ripe"),
                     ("notes", "seeds falling"),
@@ -557,14 +702,16 @@ mod tests {
         let user = app.create_user("alice").await;
         let cookie = app.login("alice").await;
         let (taxon_id, region_id) = app.seed_taxon_and_region().await;
-        let region = region_id.to_string();
 
         let response = app
             .post_form(
                 &format!("/taxa/{taxon_id}/observations"),
                 Some(&cookie),
                 &[
-                    ("region_id", region.as_str()),
+                    ("location_id", ""),
+                    ("latitude", "44.9778"),
+                    ("longitude", "-93.265"),
+                    ("location_name", "Backyard prairie"),
                     ("observed_on", "2026-06-15"),
                     ("ripeness", "past"),
                     ("notes", "seeds mostly dispersed"),
@@ -582,6 +729,8 @@ mod tests {
             "should redirect back to the taxon details page, got {location}"
         );
 
+        // the region's geometry contains the point, so the observation is
+        // automatically associated with the region
         let observations =
             RipenessObservation::list_for_taxon_in_region(&mut app.db.clone(), taxon_id, region_id)
                 .await
@@ -591,21 +740,67 @@ mod tests {
         assert_eq!(observations[0].ripeness, Ripeness::Past);
         assert_eq!(observations[0].source, ObservationSource::Local);
         assert_eq!(observations[0].observer_id, Some(user.id));
+
+        let location = observations[0].location.get();
+        assert_eq!(location.latitude, TEST_LAT);
+        assert_eq!(location.longitude, TEST_LON);
+        assert_eq!(location.name.as_deref(), Some("Backyard prairie"));
+        assert_eq!(location.creator_id, Some(user.id));
     }
 
     #[tokio::test]
-    async fn recording_an_observation_from_the_taxon_page_for_unknown_region_is_not_found() {
+    async fn recording_an_observation_outside_the_region_is_not_listed_for_the_region() {
         let app = TestApp::start().await;
         app.create_user("alice").await;
         let cookie = app.login("alice").await;
-        let (taxon_id, _) = app.seed_taxon_and_region().await;
+        let (taxon_id, region_id) = app.seed_taxon_and_region().await;
 
         let response = app
             .post_form(
                 &format!("/taxa/{taxon_id}/observations"),
                 Some(&cookie),
                 &[
-                    ("region_id", "999"),
+                    ("latitude", "35.0"),
+                    ("longitude", "-90.0"),
+                    ("observed_on", "2026-06-15"),
+                    ("ripeness", "ripe"),
+                    ("notes", ""),
+                ],
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+        // the observation exists for the taxon, but the point lies outside
+        // the region's geometry
+        let in_region =
+            RipenessObservation::list_for_taxon_in_region(&mut app.db.clone(), taxon_id, region_id)
+                .await
+                .expect("observations should load");
+        assert!(
+            in_region.is_empty(),
+            "an observation outside the region must not be listed for it"
+        );
+
+        let all = RipenessObservation::list_for_taxon_hierarchy(&mut app.db.clone(), taxon_id)
+            .await
+            .expect("observations should load");
+        assert_eq!(all.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn recording_an_observation_for_unknown_taxon_is_not_found() {
+        let app = TestApp::start().await;
+        app.create_user("alice").await;
+        let cookie = app.login("alice").await;
+        app.seed_taxon_and_region().await;
+
+        let response = app
+            .post_form(
+                "/taxa/999/observations",
+                Some(&cookie),
+                &[
+                    ("latitude", "44.9778"),
+                    ("longitude", "-93.265"),
                     ("observed_on", "2026-06-15"),
                     ("ripeness", "ripe"),
                     ("notes", ""),
@@ -618,10 +813,7 @@ mod tests {
             .exec(&mut app.db.clone())
             .await
             .expect("observations should load");
-        assert!(
-            rows.is_empty(),
-            "a region where the taxon does not occur must not create a row"
-        );
+        assert!(rows.is_empty(), "an unknown taxon must not create a row");
     }
 
     #[tokio::test]
@@ -637,6 +829,8 @@ mod tests {
                 &uri,
                 Some(&cookie),
                 &[
+                    ("latitude", "44.9778"),
+                    ("longitude", "-93.265"),
                     ("observed_on", "2026-06-15"),
                     ("ripeness", "ripe"),
                     ("notes", "  seeds falling  "),
@@ -650,6 +844,8 @@ mod tests {
                 &uri,
                 Some(&cookie),
                 &[
+                    ("latitude", "44.98"),
+                    ("longitude", "-93.25"),
                     ("observed_on", "2026-06-01"),
                     ("ripeness", "immature"),
                     ("notes", "   "),
@@ -666,7 +862,6 @@ mod tests {
 
         let newest = &observations[0];
         assert_eq!(newest.taxon_id, taxon_id);
-        assert_eq!(newest.region_id, region_id);
         assert_eq!(newest.observed_on, Date::new(2026, 6, 15).unwrap());
         assert_eq!(newest.ripeness, Ripeness::Ripe);
         assert_eq!(newest.notes.as_deref(), Some("seeds falling"));
@@ -685,6 +880,51 @@ mod tests {
         assert_eq!(oldest.observed_on, Date::new(2026, 6, 1).unwrap());
         assert_eq!(oldest.ripeness, Ripeness::Immature);
         assert_eq!(oldest.notes, None, "blank notes should be stored as None");
+
+        // two different points: two distinct locations
+        assert_ne!(newest.location_id, oldest.location_id);
+    }
+
+    #[tokio::test]
+    async fn repeated_coordinates_reuse_the_same_location() {
+        let app = TestApp::start().await;
+        app.create_user("alice").await;
+        let cookie = app.login("alice").await;
+        let (taxon_id, _) = app.seed_taxon_and_region().await;
+        let uri = format!("/taxa/{taxon_id}/observations");
+
+        for ripeness in ["ripe", "past"] {
+            let response = app
+                .post_form(
+                    &uri,
+                    Some(&cookie),
+                    &[
+                        ("latitude", "44.9778"),
+                        ("longitude", "-93.265"),
+                        ("observed_on", "2026-06-15"),
+                        ("ripeness", ripeness),
+                        ("notes", ""),
+                    ],
+                )
+                .await;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        }
+
+        let observations = RipenessObservation::all()
+            .exec(&mut app.db.clone())
+            .await
+            .expect("observations should load");
+        assert_eq!(observations.len(), 2);
+        let location_ids: Vec<u64> = observations.iter().map(|o| o.location_id).collect();
+        assert_eq!(
+            location_ids[0], location_ids[1],
+            "observations at the same point should share a location"
+        );
+        let locations = Location::all()
+            .exec(&mut app.db.clone())
+            .await
+            .expect("locations should load");
+        assert_eq!(locations.len(), 1);
     }
 
     #[tokio::test]
@@ -698,6 +938,8 @@ mod tests {
                 "/regions/999/taxa/999/observations",
                 Some(&cookie),
                 &[
+                    ("latitude", "44.9778"),
+                    ("longitude", "-93.265"),
                     ("observed_on", "2026-06-15"),
                     ("ripeness", "ripe"),
                     ("notes", "seeds falling"),

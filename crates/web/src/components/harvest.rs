@@ -67,6 +67,7 @@ fn observation_dots(observations: &[RipenessObservation]) -> Vec<ObservationDot>
                 observation.ripeness,
                 observation.observed_on.strftime("%b %d, %Y"),
             );
+            label.push_str(&format!(" · {}", observation.location.get().label()));
             match observation.source {
                 ObservationSource::Local => {
                     if let Some(observer) = observation.observer.get().as_ref() {
@@ -200,16 +201,21 @@ pub async fn region_observations_by_taxon(
 /// Loads all ripeness observations recorded for a taxon and its descendants,
 /// grouped by region id so a table of regions can render each row's dots
 /// without querying per row.
+///
+/// An observation is grouped under every region that contains its location,
+/// so nested regions (e.g. a county and its state) both include it.
 pub async fn taxon_observations_by_region(
     db: &mut toasty::Db,
     taxon_id: u64,
 ) -> Result<HashMap<u64, Vec<RipenessObservation>>, toasty::Error> {
     let mut by_region: HashMap<u64, Vec<RipenessObservation>> = HashMap::new();
     for observation in RipenessObservation::list_for_taxon_hierarchy(db, taxon_id).await? {
-        by_region
-            .entry(observation.region_id)
-            .or_default()
-            .push(observation);
+        for association in observation.regions.get() {
+            by_region
+                .entry(association.region_id)
+                .or_default()
+                .push(observation.clone());
+        }
     }
     Ok(by_region)
 }

@@ -1,6 +1,6 @@
 use std::{cmp::Ordering, collections::HashMap, fmt::Display};
 
-use geo::BoundingRect;
+use geo::{BoundingRect, Contains};
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
@@ -397,6 +397,39 @@ impl Region {
 
     pub fn geometry(&self) -> Option<geojson::Geometry> {
         self.geometry.as_ref().map(|jsonvalue| jsonvalue.0.clone())
+    }
+
+    /// Whether the region's geometry contains the given point.
+    ///
+    /// Regions without polygonal geometry (missing geometry or e.g. a bare
+    /// bounding box) contain no points.
+    pub fn contains_point(&self, latitude: f64, longitude: f64) -> bool {
+        let Some(jsongeo) = self.geometry() else {
+            return false;
+        };
+        let Ok(g) = geo::Geometry::try_from(jsongeo) else {
+            return false;
+        };
+        let point = geo::Point::new(longitude, latitude);
+        match g {
+            geo::Geometry::Polygon(polygon) => polygon.contains(&point),
+            geo::Geometry::MultiPolygon(multi) => multi.contains(&point),
+            _ => false,
+        }
+    }
+
+    /// Lists all regions whose geometry contains the given point.
+    pub async fn regions_containing_point(
+        db: &mut toasty::Db,
+        latitude: f64,
+        longitude: f64,
+    ) -> Result<Vec<Self>, toasty::Error> {
+        Ok(Self::all()
+            .exec(db)
+            .await?
+            .into_iter()
+            .filter(|region| region.contains_point(latitude, longitude))
+            .collect())
     }
 
     pub fn bounding_box(&self) -> Result<geo::Rect, RegionGeometryError> {
