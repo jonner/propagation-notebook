@@ -519,7 +519,11 @@ mod tests {
                 request = request.header(header::COOKIE, cookie);
             }
             self.router
-                .handle(request.body(Body::from(body)).expect("request should build"))
+                .handle(
+                    request
+                        .body(Body::from(body))
+                        .expect("request should build"),
+                )
                 .await
         }
 
@@ -622,7 +626,10 @@ mod tests {
         let sessions = app.sessions().await;
         assert_eq!(sessions.len(), 1, "all other sessions should be revoked");
         assert_eq!(sessions[0].user_id, user.id);
-        assert_eq!(sessions[0].token_hash, Vec::from(*cookie_token(&rotated).hash()));
+        assert_eq!(
+            sessions[0].token_hash,
+            Vec::from(*cookie_token(&rotated).hash())
+        );
 
         // the old tokens no longer authenticate, the rotated one does
         assert_eq!(app.auth_status(&current).await, StatusCode::UNAUTHORIZED);

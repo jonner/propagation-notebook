@@ -177,16 +177,15 @@ pub async fn do_modify(
     let id = *propagation_id(cx)?;
 
     if let Some(errors) = params.validate() {
-        return Err(rewrite(
-            href!(modify, propagation_id: id).resolve(cx),
-            Body::empty(),
-        )
-        .method(Method::GET)
-        .with(PropagationProcedureRejected {
-            form: params,
-            errors,
-        })
-        .into());
+        return Err(
+            rewrite(href!(modify, propagation_id: id).resolve(cx), Body::empty())
+                .method(Method::GET)
+                .with(PropagationProcedureRejected {
+                    form: params,
+                    errors,
+                })
+                .into(),
+        );
     }
 
     PropagationProcedure::update_by_id(id)

@@ -134,4 +134,32 @@ impl RipenessObservation {
             .exec(db)
             .await
     }
+
+    /// Lists all observations recorded within a region, newest first, with the
+    /// reporting observer loaded.
+    pub async fn list_for_region(db: &mut Db, region_id: u64) -> Result<Vec<Self>, toasty::Error> {
+        Self::filter_by_region_id(region_id)
+            .include(Self::fields().observer())
+            .order_by(Self::fields().observed_on().desc())
+            .exec(db)
+            .await
+    }
+
+    /// Lists observations for a taxon and all of its descendants, across all
+    /// regions, newest first, with the reporting observer loaded.
+    pub async fn list_for_taxon_hierarchy(
+        db: &mut Db,
+        taxon_id: u64,
+    ) -> Result<Vec<Self>, toasty::Error> {
+        Self::filter(
+            Self::fields()
+                .taxon()
+                .ancestors()
+                .any(Taxon::fields().id().eq(taxon_id)),
+        )
+        .include(Self::fields().observer())
+        .order_by(Self::fields().observed_on().desc())
+        .exec(db)
+        .await
+    }
 }

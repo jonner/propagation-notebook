@@ -1,4 +1,5 @@
 use libpropagation::{
+    observation::RipenessObservation,
     region::{HarvestFilter, OriginFilter, Region, RegionCategory},
     taxonomy::Taxon,
 };
@@ -15,7 +16,7 @@ use crate::{
     components::{
         button::{ButtonSize, ButtonVariant, button, button_variants},
         card::{card, card_content, card_description, card_footer, card_header, card_title},
-        harvest::harvest_timeline,
+        harvest::{harvest_timeline, observation_legend, region_observations_by_taxon},
         label::label,
         pn::{conservation_status_badge, origin_badge, taxon_icon},
         search::taxon_search_bar,
@@ -252,6 +253,10 @@ async fn seasonal_data(cx: &Cx, region: Region) -> topcoat::Result<impl View> {
             true,
         )
         .await?;
+    let by_taxon = region_observations_by_taxon(&mut db, region.id).await?;
+    let show_legend = fruiting_taxa
+        .iter()
+        .any(|taxon| by_taxon.contains_key(&taxon.id));
     let (winding_down, _) = region
         .get_taxa(
             &mut db,
@@ -350,9 +355,20 @@ async fn seasonal_data(cx: &Cx, region: Region) -> topcoat::Result<impl View> {
             } else {
                 <div class="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-6">
                     for taxon in fruiting_taxa {
-                        seasonal_taxon_card(taxon: taxon)
+                        {
+                            let observations = by_taxon
+                                .get(&taxon.id)
+                                .map(|observations| observations.as_slice())
+                                .unwrap_or_default();
+                            seasonal_taxon_card(taxon: taxon, observations: observations)
+                        }
                     }
                 </div>
+                if show_legend {
+                    <div class="flex justify-end">
+                        observation_legend()
+                    </div>
+                }
                 <a
                     class="inline-flex items-center"
                     href=(href!(regions::fruiting_now, regions::region_id: region.id))
@@ -370,7 +386,11 @@ async fn seasonal_data(cx: &Cx, region: Region) -> topcoat::Result<impl View> {
 }
 
 #[component]
-async fn seasonal_taxon_card(cx: &Cx, taxon: Taxon) -> topcoat::Result<impl View> {
+async fn seasonal_taxon_card(
+    cx: &Cx,
+    taxon: Taxon,
+    #[default] observations: &[RipenessObservation],
+) -> topcoat::Result<impl View> {
     let regional_status = taxon.regional_statuses.get().first().cloned();
 
     Ok(view! {
@@ -404,7 +424,8 @@ async fn seasonal_taxon_card(cx: &Cx, taxon: Taxon) -> topcoat::Result<impl View
             if let Some(regional_status) = regional_status {
                 harvest_timeline(
                     timeline: &regional_status.harvest_window,
-                    attrs: attributes! { class="h-2" }
+                    observations: observations,
+                    attrs: attributes! { class="h-2 compact" }
                 )
                 <div class="text-xs text-muted-foreground">
                     (regional_status.harvest_window.to_string())

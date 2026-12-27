@@ -681,7 +681,9 @@ pub async fn descendant_region_statuses(cx: &Cx, parent_id: u64) -> topcoat::Res
         }
         res
     });
-    Ok(view! { taxon_regional_table(regions: &regions) })
+    Ok(view! {
+        taxon_regional_table(taxon_id: parent_id, regions: &regions)
+    })
 }
 
 #[tracing::instrument(skip_all)]
@@ -1127,8 +1129,8 @@ pub async fn details(cx: &Cx) -> topcoat::Result<impl View> {
                                             "Too many descendants. Select a child taxa to see regional status."
                                         </p>
                                     } else {
-                                        // use the pre-fetched taxon-level data
-                                        taxon_regional_table(regions: &regions)
+                                    // use the pre-fetched taxon-level data
+                                    taxon_regional_table(taxon_id: taxon.id, regions: &regions)
                                     }
                                 },
                             )

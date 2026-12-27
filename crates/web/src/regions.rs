@@ -16,7 +16,7 @@ use crate::{
     components::{
         button::button,
         card::*,
-        harvest::{harvest_timeline, regional_taxa_table},
+        harvest::{harvest_timeline, observation_legend, regional_taxa_table},
         input::input,
         map::leaflet_map,
         pagination::*,
@@ -24,7 +24,7 @@ use crate::{
     },
     context::db,
     crumb::{Crumb, crumbs},
-    observations::observation_section,
+    observations::{list_observations, observation_section},
     taxa::{self, TaxaListParams},
     util::{PER_PAGE, PageState},
 };
@@ -419,7 +419,11 @@ pub(crate) async fn fruiting_soon(cx: &Cx) -> topcoat::Result<impl View> {
             if page_state.total_pages() > 1 {
                 pagination_control(state: &page_state)
             }
-            regional_taxa_table(taxa: &starting_soon, current_doy: Some(doy))
+            regional_taxa_table(
+                taxa: &starting_soon,
+                region_id: region.id,
+                current_doy: Some(doy)
+            )
             if page_state.total_pages() > 1 {
                 pagination_control(state: &page_state)
             }
@@ -473,7 +477,11 @@ pub(crate) async fn fruiting_done(cx: &Cx) -> topcoat::Result<impl View> {
             if page_state.total_pages() > 1 {
                 pagination_control(state: &page_state)
             }
-            regional_taxa_table(taxa: &ending, current_doy: Some(doy))
+            regional_taxa_table(
+                taxa: &ending,
+                region_id: region.id,
+                current_doy: Some(doy)
+            )
             if page_state.total_pages() > 1 {
                 pagination_control(state: &page_state)
             }
@@ -527,7 +535,11 @@ pub(crate) async fn fruiting_now(cx: &Cx) -> topcoat::Result<impl View> {
             if page_state.total_pages() > 1 {
                 pagination_control(state: &page_state)
             }
-            regional_taxa_table(taxa: &ending, current_doy: Some(doy))
+            regional_taxa_table(
+                taxa: &ending,
+                region_id: region.id,
+                current_doy: Some(doy)
+            )
             if page_state.total_pages() > 1 {
                 pagination_control(state: &page_state)
             }
@@ -606,7 +618,7 @@ pub async fn fruiting_all(cx: &Cx) -> topcoat::Result<impl View> {
             if page_state.total_pages() > 1 {
                 pagination_control(state: &page_state)
             }
-            regional_taxa_table(taxa: &taxa)
+            regional_taxa_table(taxa: &taxa, region_id: region.id)
             if page_state.total_pages() > 1 {
                 pagination_control(state: &page_state)
             }
@@ -650,6 +662,8 @@ async fn regional_taxon_status(cx: &Cx) -> topcoat::Result<RegionalTaxonStatus> 
 )]
 pub async fn taxon_status(cx: &Cx) -> topcoat::Result<impl View> {
     let rts = regional_taxon_status(cx).await?;
+    let observations = list_observations(cx).await?;
+    let has_observations = !observations.is_empty();
 
     Ok(view! {
         let region = rts.region.get();
@@ -690,11 +704,15 @@ pub async fn taxon_status(cx: &Cx) -> topcoat::Result<impl View> {
             <div class="flex h-full items-center gap-x-6">
                 harvest_timeline(
                     timeline: &rts.harvest_window,
+                    observations: observations,
                     attrs: attributes! { class="w-md" }
                 )
                 (rts.harvest_window.to_string())
+                if has_observations {
+                    observation_legend()
+                }
             </div>
         </dd>
-        observation_section(taxon_id: taxon.id, region_id: region.id)
+        observation_section()
     })
 }

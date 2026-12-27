@@ -6,7 +6,7 @@ use libpropagation::{
 use serde::Deserialize;
 use strum::IntoEnumIterator;
 use topcoat::{
-    context::Cx,
+    context::{Cx, memoize},
     router::{
         content::Form,
         error::{RouterErrorExt, SeeOther, see_other},
@@ -84,15 +84,23 @@ pub async fn create(
     ))
 }
 
+/// Lists the ripeness observations recorded for the taxon/region in the
+/// current route, newest first, with the reporting observer loaded.
+///
+/// Memoized so the harvest timeline and the observation list can share a
+/// single database query per request.
+#[memoize(as_ref)]
+pub async fn list_observations(cx: &Cx) -> topcoat::Result<Vec<RipenessObservation>> {
+    let region_id = *region_id(cx)?;
+    let taxon_id = *taxon_id(cx)?;
+    Ok(RipenessObservation::list_for_taxon_in_region(&mut db(cx), taxon_id, region_id).await?)
+}
+
 #[component]
-pub async fn observation_section(
-    cx: &Cx,
-    taxon_id: u64,
-    region_id: u64,
-) -> topcoat::Result<impl View> {
-    let mut db = db(cx);
-    let observations =
-        RipenessObservation::list_for_taxon_in_region(&mut db, taxon_id, region_id).await?;
+pub async fn observation_section(cx: &Cx) -> topcoat::Result<impl View> {
+    let region_id = *region_id(cx)?;
+    let taxon_id = *taxon_id(cx)?;
+    let observations = list_observations(cx).await?;
     let user = current_user(cx).await;
     let today = jiff::ZonedDateTime::now().date();
     let current_page =

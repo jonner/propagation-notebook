@@ -364,4 +364,48 @@
   .harvest-timeline div.block.x {
     @apply bg-leaf/50;
   }
+
+  /* grow the timeline to make room for stacked observation dots */
+  .harvest-timeline.has-observations {
+    @apply min-h-[2.75rem];
+  }
+
+  /* compact timelines (e.g. home page cards) keep their small height */
+  .harvest-timeline.compact {
+    @apply min-h-[1em];
+  }
+
+  /* when any timeline in a group has observations, grow them all so every
+     timeline on the page is the same height */
+  .harvest-timeline-group.has-observations .harvest-timeline {
+    @apply min-h-[2.75rem];
+  }
+
+  /* ripeness observation dots */
+  .obs-dot {
+    @apply absolute z-30 h-2 w-2 rounded-full border border-background;
+    translate: -50%;
+    bottom: calc(2px + var(--stack, 0) * 7px);
+  }
+
+  .harvest-timeline.compact .obs-dot {
+    @apply h-1.5 w-1.5;
+    bottom: calc(1px + var(--stack, 0) * 5px);
+  }
+
+  .legend-dot {
+    @apply inline-block h-2 w-2 rounded-full;
+  }
+
+  .obs-ripe {
+    @apply bg-mallard-600;
+  }
+
+  .obs-immature {
+    @apply bg-jaggery;
+  }
+
+  .obs-past {
+    @apply bg-old-copper-400;
+  }
 }
