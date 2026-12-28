@@ -8,8 +8,8 @@
 // The inline script that invokes this runs as soon as the map container is
 // parsed, which can be before the rest of the form (including the geolocate
 // button) exists, so the setup is deferred until the DOM is ready.
-function initializeLocationPicker(mapId, latInputId, lonInputId, selectId, geolocateBtnId) {
-  const setup = () => setupLocationPicker(mapId, latInputId, lonInputId, selectId, geolocateBtnId);
+function initializeLocationPicker(mapId, latInputId, lonInputId, nameInputId, selectId, geolocateBtnId) {
+  const setup = () => setupLocationPicker(mapId, latInputId, lonInputId, nameInputId, selectId, geolocateBtnId);
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', setup);
@@ -18,10 +18,11 @@ function initializeLocationPicker(mapId, latInputId, lonInputId, selectId, geolo
   }
 }
 
-function setupLocationPicker(mapId, latInputId, lonInputId, selectId, geolocateBtnId) {
+function setupLocationPicker(mapId, latInputId, lonInputId, nameInputId, selectId, geolocateBtnId) {
   const container = document.getElementById(mapId);
   const latInput = document.getElementById(latInputId);
   const lonInput = document.getElementById(lonInputId);
+  const nameInput = nameInputId ? document.getElementById(nameInputId) : null;
   const select = document.getElementById(selectId);
   const geolocateBtn = geolocateBtnId ? document.getElementById(geolocateBtnId) : null;
 
@@ -69,6 +70,7 @@ function setupLocationPicker(mapId, latInputId, lonInputId, selectId, geolocateB
     lonInput.value = lon.toFixed(6);
     if (select) {
       select.value = "";
+      syncFields();
     }
   }
 
@@ -82,27 +84,42 @@ function setupLocationPicker(mapId, latInputId, lonInputId, selectId, geolocateB
     }
   }
 
+  // Reflects the dropdown selection in the new-location fields: coordinates
+  // and name only apply when entering a new location, so they are required
+  // and editable then, disabled otherwise.
+  function syncFields() {
+    if (!select) {
+      return;
+    }
+    const isNew = select.value === "";
+    latInput.required = isNew;
+    lonInput.required = isNew;
+    latInput.disabled = !isNew;
+    lonInput.disabled = !isNew;
+    if (nameInput) {
+      nameInput.disabled = !isNew;
+    }
+  }
+
   map.on('click', (e) => setPoint(e.latlng.lat, e.latlng.lng));
 
   if (select) {
-    // Coordinates are only required when entering a new location; a saved
-    // place makes the browser's required validation unnecessary.
-    function updateRequired() {
-      const isNew = select.value === "";
-      latInput.required = isNew;
-      lonInput.required = isNew;
-    }
     select.addEventListener('change', () => {
-      updateRequired();
+      syncFields();
       if (select.value !== "") {
         // a saved place was chosen; the coordinates are cleared so the form
         // submits the saved location id, but the map still shows the place
         latInput.value = "";
         lonInput.value = "";
         showSelectedPlace();
+      } else if (marker) {
+        // entering a new location; clear the pin from the previously
+        // selected place
+        map.removeLayer(marker);
+        marker = null;
       }
     });
-    updateRequired();
+    syncFields();
   }
 
   if (geolocateBtn) {

@@ -50,7 +50,8 @@ pub async fn location_picker_map(
         <script>
             (format!(
                 "initializeLocationPicker('{}', 'obs-latitude-input', \
-                 'obs-longitude-input', 'obs-location-select', 'obs-geolocate-btn');",
+                 'obs-longitude-input', 'obs-location-name-input', \
+                 'obs-location-select', 'obs-geolocate-btn');",
                 id
             ))
         </script>
