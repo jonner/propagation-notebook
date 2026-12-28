@@ -5,6 +5,7 @@ use uuid::Uuid;
 use crate::{auth::User, location::Location, region::Region, taxonomy::Taxon};
 
 pub mod dto;
+pub mod import;
 
 /// The observed ripeness state of a plant's fruit or seed.
 #[derive(
@@ -152,6 +153,18 @@ pub struct RipenessObservationRegion {
     pub region: Deferred<Region>,
 }
 
+/// Bookkeeping for the iNaturalist observation import: row 1 records the
+/// timestamp through which observations have been imported, so each sync
+/// only fetches newly updated observations.
+///
+/// Maintained by [`import::sync_inaturalist_observations`].
+#[derive(Debug, Clone, toasty::Model)]
+pub struct ObservationImportState {
+    #[key]
+    pub id: u64,
+    pub last_synced_at: jiff::Timestamp,
+}
+
 impl RipenessObservation {
     /// Lists observations for a taxon within a region, newest first, with the
     /// reporting observer and location loaded.
@@ -230,8 +243,8 @@ impl RipenessObservation {
     }
 
     /// (Re)computes the cached set of regions whose geometry contains the
-    /// given location, replacing any previous associations for this
-    /// observation and recording the resolution time.
+    /// given location and replaces any previous associations, recording the
+    /// resolution time.
     pub async fn resolve_regions(
         &self,
         db: &mut Db,
@@ -239,12 +252,21 @@ impl RipenessObservation {
     ) -> Result<(), toasty::Error> {
         let regions =
             Region::regions_containing_point(db, location.latitude, location.longitude).await?;
+        self.associate_regions(db, &regions).await
+    }
 
+    /// Replaces the cached region associations with the given regions and
+    /// records the resolution time.
+    pub async fn associate_regions(
+        &self,
+        db: &mut Db,
+        regions: &[Region],
+    ) -> Result<(), toasty::Error> {
         RipenessObservationRegion::filter_by_observation_id(self.id)
             .delete()
             .exec(db)
             .await?;
-        for region in &regions {
+        for region in regions {
             RipenessObservationRegion::create()
                 .observation_id(self.id)
                 .region_id(region.id)

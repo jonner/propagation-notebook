@@ -23,7 +23,7 @@ use crate::{
     auth,
     components::{
         action_menu::action_menu,
-        badge::{BadgeVariant, badge},
+        badge::{BadgeVariant, badge, badge_variants},
         button::{ButtonVariant, button},
         card::*,
         dialog::*,
@@ -464,10 +464,24 @@ pub async fn observation_section(cx: &Cx) -> topcoat::Result<impl View> {
                                     variant: BadgeVariant::Secondary,
                                     (observation.ripeness.to_string())
                                 )
-                                badge(
-                                    variant: BadgeVariant::Outline,
-                                    (observation.source.to_string())
-                                )
+                                if observation.source == ObservationSource::Inaturalist
+                                    && let Some(external_id) = observation.external_id.as_ref()
+                                {
+                                    // link the badge to the source observation
+                                    <a
+                                        href=(format!(
+                                            "https://www.inaturalist.org/observations/{external_id}"
+                                        ))
+                                        class=(badge_variants(BadgeVariant::Outline))
+                                    >
+                                        "via iNaturalist"
+                                    </a>
+                                } else {
+                                    badge(
+                                        variant: BadgeVariant::Outline,
+                                        (observation.source.to_string())
+                                    )
+                                }
                                 <span class="text-muted-foreground text-sm">
                                     <span class="font-medium">"Location: "</span>
                                     (observation.location.get().label())
@@ -524,6 +538,7 @@ mod tests {
     use jiff::civil::Date;
     use libpropagation::{
         auth::{User, hash_password},
+        observation::import::import_observations,
         region::{Region, RegionCategory, RegionalHarvestWindow, RegionalTaxonStatus},
         taxonomy::{Rank, Taxon, TaxonHierarchy},
     };
@@ -617,6 +632,38 @@ mod tests {
                 .await
                 .expect("regional taxon status should be created");
             (taxon.id, region.id)
+        }
+
+        /// Creates a square region spanning the given southwest and
+        /// northeast corners that tracks the taxon.
+        async fn seed_tracked_region(
+            &self,
+            taxon_id: u64,
+            name: &str,
+            sw: (f64, f64),
+            ne: (f64, f64),
+        ) -> u64 {
+            let mut db = self.db.clone();
+            let geometry: geojson::Geometry = serde_json::from_str(&format!(
+                r#"{{"type":"Polygon","coordinates":[[[{0},{1}],[{2},{1}],[{2},{3}],[{0},{3}],[{0},{1}]]]}}"#,
+                sw.0, sw.1, ne.0, ne.1
+            ))
+            .expect("geometry should parse");
+            let region = Region::create()
+                .name(name.to_string())
+                .category(RegionCategory::Other)
+                .geometry(toasty::Json(geometry))
+                .exec(&mut db)
+                .await
+                .expect("region should be created");
+            RegionalTaxonStatus::create()
+                .taxon_id(taxon_id)
+                .region_id(region.id)
+                .harvest_window(RegionalHarvestWindow::default())
+                .exec(&mut db)
+                .await
+                .expect("regional taxon status should be created");
+            region.id
         }
 
         async fn post_form(
@@ -956,5 +1003,217 @@ mod tests {
             rows.is_empty(),
             "unknown taxon/region must not create a row"
         );
+    }
+
+    /// Builds an iNaturalist observation carrying the ripeness field for the
+    /// seeded taxon ("Iris versicolor"), like the ones the inaturalist
+    /// client would fetch.
+    fn inat_observation(
+        uuid: &str,
+        ripeness: Option<&str>,
+        lat: f64,
+        lon: f64,
+    ) -> inaturalist::FieldObservation {
+        inaturalist::FieldObservation {
+            id: 1,
+            uuid: uuid.to_string(),
+            observed_on: Some(Date::new(2026, 6, 15).expect("date should parse")),
+            updated_at: Some(jiff::Timestamp::now()),
+            point: Some(inaturalist::GeoJsonPoint {
+                coordinates: (lon, lat),
+            }),
+            taxon: Some(inaturalist::ObservationTaxon {
+                id: 487_303,
+                name: "Iris versicolor".to_string(),
+                rank: "species".to_string(),
+            }),
+            ofvs: vec![inaturalist::ObservationFieldValue {
+                name: inaturalist::RIPENESS_FIELD_NAME.to_string(),
+                value: ripeness.map(str::to_string),
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn importing_inaturalist_observations() {
+        let app = TestApp::start().await;
+        let (taxon_id, region_id) = app.seed_taxon_and_region().await;
+
+        // an observation carrying the ripeness field, matched to the seeded
+        // taxon by name (the taxon has no iNaturalist id yet)
+        let mut observations = vec![inat_observation("uuid-1", Some("ripe"), TEST_LAT, TEST_LON)];
+
+        let stats = import_observations(&mut app.db.clone(), &observations)
+            .await
+            .expect("import should succeed");
+        assert_eq!(stats.created, 1);
+        assert_eq!(stats.skipped, 0);
+        assert!(stats.watermark.is_some(), "watermark should advance");
+
+        let imported =
+            RipenessObservation::list_for_taxon_in_region(&mut app.db.clone(), taxon_id, region_id)
+                .await
+                .expect("observations should load");
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].source, ObservationSource::Inaturalist);
+        assert_eq!(imported[0].observer_id, None);
+        assert_eq!(imported[0].external_id.as_deref(), Some("uuid-1"));
+        assert_eq!(imported[0].ripeness, Ripeness::Ripe);
+        // imported locations are not tied to any user
+        assert_eq!(imported[0].location.get().creator_id, None);
+
+        // the name match is remembered on the taxon so future imports match
+        // by id
+        let taxon = Taxon::get_by_id(&mut app.db.clone(), taxon_id)
+            .await
+            .expect("taxon should load");
+        assert_eq!(taxon.inaturalist_id, Some(487_303));
+
+        // re-importing the same observation with a changed value updates
+        // it in place instead of creating a duplicate
+        observations[0] = inat_observation("uuid-1", Some("past"), TEST_LAT, TEST_LON);
+        let stats = import_observations(&mut app.db.clone(), &observations)
+            .await
+            .expect("import should succeed");
+        assert_eq!(stats.updated, 1);
+        assert_eq!(stats.created, 0);
+        let imported =
+            RipenessObservation::list_for_taxon_in_region(&mut app.db.clone(), taxon_id, region_id)
+                .await
+                .expect("observations should load");
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].ripeness, Ripeness::Past);
+    }
+
+    #[tokio::test]
+    async fn importing_inaturalist_observations_skips_unusable_entries() {
+        let app = TestApp::start().await;
+        app.seed_taxon_and_region().await;
+
+        // a second taxon that no region tracks
+        Taxon::create()
+            .itis_id(2)
+            .name1("Asclepias")
+            .complete_name("Asclepias syriaca")
+            .sequence(2)
+            .rank(Rank::Species)
+            .hybrid(false)
+            .exec(&mut app.db.clone())
+            .await
+            .expect("taxon should be created");
+
+        let unknown_taxon = {
+            let mut observation = inat_observation("uuid-3", Some("ripe"), TEST_LAT, TEST_LON);
+            observation.taxon = Some(inaturalist::ObservationTaxon {
+                id: 999_999,
+                name: "Unknownicus mysterious".to_string(),
+                rank: "species".to_string(),
+            });
+            observation
+        };
+        let undated = {
+            let mut observation = inat_observation("uuid-4", Some("ripe"), TEST_LAT, TEST_LON);
+            observation.observed_on = None;
+            observation
+        };
+        let coordinateless = {
+            let mut observation = inat_observation("uuid-5", Some("ripe"), TEST_LAT, TEST_LON);
+            observation.point = None;
+            observation
+        };
+        let untracked_taxon = {
+            let mut observation = inat_observation("uuid-7", Some("ripe"), TEST_LAT, TEST_LON);
+            observation.taxon = Some(inaturalist::ObservationTaxon {
+                id: 123_456,
+                name: "Asclepias syriaca".to_string(),
+                rank: "species".to_string(),
+            });
+            observation
+        };
+
+        let observations = vec![
+            // unrecognized field value
+            inat_observation("uuid-1", Some("rotting"), TEST_LAT, TEST_LON),
+            // field not set at all
+            inat_observation("uuid-2", None, TEST_LAT, TEST_LON),
+            unknown_taxon,
+            undated,
+            coordinateless,
+            // a tracked taxon, but outside every region
+            inat_observation("uuid-6", Some("ripe"), 50.0, -100.0),
+            // inside a region, but no region tracks the taxon
+            untracked_taxon,
+        ];
+
+        let stats = import_observations(&mut app.db.clone(), &observations)
+            .await
+            .expect("import should succeed");
+        assert_eq!(stats.created, 0);
+        assert_eq!(stats.skipped, 7);
+        // the watermark advances past skipped observations so they are not
+        // refetched on every sync
+        assert!(stats.watermark.is_some());
+
+        let rows = RipenessObservation::all()
+            .exec(&mut app.db.clone())
+            .await
+            .expect("observations should load");
+        assert!(rows.is_empty(), "skipped observations must not create rows");
+    }
+
+    #[tokio::test]
+    async fn importing_a_moved_inaturalist_observation_re_resolves_regions() {
+        let app = TestApp::start().await;
+        let (taxon_id, region_a_id) = app.seed_taxon_and_region().await;
+        // a second, disjoint region that also tracks the taxon
+        let region_b_id = app
+            .seed_tracked_region(taxon_id, "Test Region B", (-97.0, 44.0), (-95.0, 46.0))
+            .await;
+
+        // import at a point inside region A
+        let mut observations = vec![inat_observation("uuid-1", Some("ripe"), TEST_LAT, TEST_LON)];
+        import_observations(&mut app.db.clone(), &observations)
+            .await
+            .expect("import should succeed");
+        let in_a = RipenessObservation::list_for_taxon_in_region(
+            &mut app.db.clone(),
+            taxon_id,
+            region_a_id,
+        )
+        .await
+        .expect("observations should load");
+        let in_b = RipenessObservation::list_for_taxon_in_region(
+            &mut app.db.clone(),
+            taxon_id,
+            region_b_id,
+        )
+        .await
+        .expect("observations should load");
+        assert_eq!(in_a.len(), 1);
+        assert!(in_b.is_empty());
+
+        // the observation moves to a point inside region B only; updates
+        // are not gated, and the region associations are re-resolved
+        observations[0] = inat_observation("uuid-1", Some("ripe"), 45.0, -96.0);
+        let stats = import_observations(&mut app.db.clone(), &observations)
+            .await
+            .expect("import should succeed");
+        assert_eq!(stats.updated, 1);
+        let in_a = RipenessObservation::list_for_taxon_in_region(
+            &mut app.db.clone(),
+            taxon_id,
+            region_a_id,
+        )
+        .await
+        .expect("observations should load");
+        let in_b = RipenessObservation::list_for_taxon_in_region(
+            &mut app.db.clone(),
+            taxon_id,
+            region_b_id,
+        )
+        .await
+        .expect("observations should load");
+        assert!(in_a.is_empty(), "the old region association is cleared");
+        assert_eq!(in_b.len(), 1, "the new region association is recorded");
     }
 }

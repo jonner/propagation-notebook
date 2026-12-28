@@ -24,5 +24,8 @@ url.workspace = true
 uuid.workspace = true
 serde_plain = "1.0.2"
 
+[dev-dependencies]
+inaturalist.workspace = true
+
 [build-dependencies]
 topcoat = { version = "0.12.0", default-features= false, features = ["tailwind", "icon-iconify"] }

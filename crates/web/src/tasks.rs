@@ -1,12 +1,18 @@
 use std::time::Duration;
 
 use libpropagation::{
-    observation::RipenessObservation,
+    observation::{
+        RipenessObservation,
+        import::{ImportError, sync_inaturalist_observations},
+    },
     region::{QueryHarvestError, Region, RegionalTaxonStatus, RegionalTaxonSyncTask},
     taxonomy::{Rank, Taxon, TaxonSyncTask},
 };
 use tracing::{debug, warn};
 const MIN_SAMPLES_HARVEST_WINDOW: usize = 20;
+
+/// How often to check iNaturalist for new ripeness observations.
+const IMPORT_POLL_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum BackgroundError {
@@ -230,6 +236,21 @@ async fn update_observation_regions(mut db: toasty::Db) -> Result<(), Background
 }
 
 #[tracing::instrument(skip_all)]
+async fn import_inaturalist_observations(mut db: toasty::Db) -> Result<(), ImportError> {
+    loop {
+        match sync_inaturalist_observations(&mut db).await {
+            Ok(stats) => {
+                debug!(?stats, "Imported iNaturalist observations");
+            }
+            // the watermark is not advanced on failure, so the next cycle
+            // retries the whole batch
+            Err(e) => warn!("Failed to import iNaturalist observations: {e}"),
+        }
+        tokio::time::sleep(IMPORT_POLL_INTERVAL).await;
+    }
+}
+
+#[tracing::instrument(skip_all)]
 pub async fn background_tasks(db: toasty::Db) -> () {
     let db1 = db.clone();
     tokio::spawn(async move {
@@ -248,6 +269,13 @@ pub async fn background_tasks(db: toasty::Db) -> () {
     let db3 = db.clone();
     tokio::spawn(async move {
         if let Err(e) = update_observation_regions(db3.clone()).await {
+            warn!("{e}");
+        }
+    });
+
+    let db4 = db.clone();
+    tokio::spawn(async move {
+        if let Err(e) = import_inaturalist_observations(db4.clone()).await {
             warn!("{e}");
         }
     });

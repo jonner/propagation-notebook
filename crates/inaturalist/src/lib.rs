@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fmt::Display, sync::LazyLock, time::Duration};
 
-use jiff::civil::Date;
+use jiff::{Timestamp, civil::Date};
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest_retry::{RetryTransientMiddleware, policies::ExponentialBackoff};
 use serde::Deserialize;
@@ -144,6 +144,73 @@ pub struct Observation {
 impl Observation {
     fn fields() -> &'static str {
         "id,observed_on"
+    }
+}
+
+/// The name of the iNaturalist observation field used to report the
+/// ripeness of a plant's fruit or seed on an observation. The notebook
+/// imports observations that have this field set.
+pub const RIPENESS_FIELD_NAME: &str = "Fruit ripeness";
+
+/// A value of an iNaturalist observation field, as reported in an
+/// observation's `ofvs` section.
+#[derive(Deserialize, Debug, Clone)]
+pub struct ObservationFieldValue {
+    pub name: String,
+    pub value: Option<String>,
+}
+
+/// The taxon an observation reports.
+#[derive(Deserialize, Debug, Clone)]
+pub struct ObservationTaxon {
+    pub id: u64,
+    pub name: String,
+    pub rank: String,
+}
+
+/// The GeoJSON point of an observation. GeoJSON coordinates are ordered
+/// `[longitude, latitude]`.
+#[derive(Deserialize, Debug, Clone)]
+pub struct GeoJsonPoint {
+    pub coordinates: (f64, f64),
+}
+
+/// An iNaturalist observation fetched along with its observation field
+/// values.
+#[derive(Deserialize, Debug, Clone)]
+pub struct FieldObservation {
+    pub id: u64,
+    pub uuid: String,
+    pub observed_on: Option<Date>,
+    pub updated_at: Option<Timestamp>,
+    #[serde(rename = "geojson")]
+    pub point: Option<GeoJsonPoint>,
+    pub taxon: Option<ObservationTaxon>,
+    #[serde(default)]
+    pub ofvs: Vec<ObservationFieldValue>,
+}
+
+impl FieldObservation {
+    fn fields() -> &'static str {
+        "(id:!t,uuid:!t,observed_on:!t,updated_at:!t,geojson:!t,taxon:(id:!t,name:!t,rank:!t),ofvs:(name:!t,value:!t))"
+    }
+
+    /// The value of the named observation field, if it is set on this
+    /// observation.
+    pub fn field_value(&self, name: &str) -> Option<&str> {
+        self.ofvs
+            .iter()
+            .find(|ofv| ofv.name == name)
+            .and_then(|ofv| ofv.value.as_deref())
+    }
+
+    /// The observation's coordinates as `(latitude, longitude)`, if it has
+    /// any. GeoJSON coordinates are `[longitude, latitude]`, so they are
+    /// reordered here.
+    pub fn coordinates(&self) -> Option<(f64, f64)> {
+        self.point
+            .as_ref()
+            .map(|point| (point.coordinates.1, point.coordinates.0))
     }
 }
 
@@ -387,6 +454,60 @@ impl Client {
         Ok(observations)
     }
 
+    /// Fetches plant observations that have a value set for the given
+    /// observation field, oldest update first, optionally limited to those
+    /// updated after `updated_since`.
+    ///
+    /// The results are fully paged through, and because they are ordered by
+    /// update time, the last entry's `updated_at` can be used as a
+    /// watermark for incremental syncing.
+    pub async fn observations_with_field(
+        &self,
+        field: &str,
+        updated_since: Option<Timestamp>,
+    ) -> Result<Vec<FieldObservation>, Error> {
+        let mut observations: Vec<FieldObservation> = Vec::new();
+        let (mut page, per_page) = (1, 200);
+        let obs_endpoint = API_BASE_URL.join("observations")?;
+        // the field filter is a `field:<name>=<value>` query parameter; an
+        // empty value matches observations with any value of the field
+        let field_param = format!("field:{field}=");
+
+        loop {
+            let mut builder = self
+                .0
+                .get(obs_endpoint.clone())
+                .query(&[
+                    // limit any results to plant taxa
+                    ("taxon_id", PLANTAE_ID),
+                    ("order", "asc"),
+                    ("order_by", "updated_at"),
+                    ("page", &page.to_string()),
+                    ("per_page", &per_page.to_string()),
+                    ("fields", FieldObservation::fields()),
+                ])
+                .query(&[(&field_param, "")]);
+
+            if let Some(updated_since) = updated_since {
+                builder = builder.query(&[("updated_since", updated_since.to_string())]);
+            }
+
+            let res: Response<FieldObservation> = builder.send().await?.json().await?;
+
+            let res = res.into_result()?;
+            let new_obs = res.results.list();
+            let n_new = new_obs.len();
+            observations.extend(new_obs);
+
+            if n_new < per_page || page * per_page >= res.total_results as usize {
+                break;
+            }
+            page += 1;
+        }
+
+        Ok(observations)
+    }
+
     pub async fn seed_histogram(
         &self,
         taxon_id: u64,
@@ -481,7 +602,7 @@ impl Display for Place {
 
 #[cfg(test)]
 mod test {
-    use crate::{Histogram, Response, Taxon};
+    use crate::{FieldObservation, Histogram, Response, Taxon};
 
     #[test]
     fn test_deserialization() {
@@ -492,6 +613,42 @@ mod test {
             serde_json::from_str(GOOD).expect("Failed to parse GOOD");
         let _bad_response: Response<Taxon> =
             serde_json::from_str(BAD).expect("Failed to parse BAD");
+    }
+
+    #[test]
+    fn test_field_observation_deserialization() {
+        // shaped after a live v2 /observations response; the second entry
+        // exercises observations without a date, coordinates, or a taxon
+        const RESPONSE: &str = r#"{"total_results":2,"page":1,"per_page":30,"results":[
+            {"id":404299400,"uuid":"1babb646-96a5-4ffb-afbe-910acf8a3973","observed_on":"2026-09-28","updated_at":"2026-11-16T17:41:32-05:00","geojson":{"coordinates":[-83.819060555,35.716059445],"type":"Point"},"taxon":{"id":475482,"name":"Syneches simplex","rank":"species"},"ofvs":[{"name":"Fruit ripeness","value":"ripe"}]},
+            {"id":123,"uuid":"1ca5428a-7d3e-4f2b-b60d-0f5a439d0f11","observed_on":null,"updated_at":"2026-11-17T00:00:00Z","ofvs":[]}
+        ]}"#;
+
+        let resp: Response<FieldObservation> =
+            serde_json::from_str(RESPONSE).expect("Failed to parse response");
+        let crate::Response::Success(msg) = resp else {
+            panic!("Expected success");
+        };
+        let results = msg.results.list();
+        assert_eq!(results.len(), 2);
+
+        let first = &results[0];
+        assert_eq!(first.id, 404299400);
+        assert_eq!(first.uuid, "1babb646-96a5-4ffb-afbe-910acf8a3973");
+        assert_eq!(first.field_value("Fruit ripeness"), Some("ripe"));
+        assert_eq!(first.field_value("Some other field"), None);
+        // coordinates are reordered from [longitude, latitude]
+        assert_eq!(first.coordinates(), Some((35.716059445, -83.819060555)));
+        assert!(first.observed_on.is_some());
+        assert!(first.updated_at.is_some());
+        assert!(first.taxon.is_some());
+
+        let second = &results[1];
+        assert_eq!(second.field_value("Fruit ripeness"), None);
+        assert_eq!(second.coordinates(), None);
+        assert!(second.observed_on.is_none());
+        assert!(second.taxon.is_none());
+        assert!(second.ofvs.is_empty());
     }
 
     #[test]
