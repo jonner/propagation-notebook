@@ -150,7 +150,7 @@ impl Observation {
 /// The name of the iNaturalist observation field used to report the
 /// ripeness of a plant's fruit or seed on an observation. The notebook
 /// imports observations that have this field set.
-pub const RIPENESS_FIELD_NAME: &str = "Fruit ripeness";
+pub const RIPENESS_FIELD_NAME: &str = "Fruit Phenophase";
 
 /// A value of an iNaturalist observation field, as reported in an
 /// observation's `ofvs` section.

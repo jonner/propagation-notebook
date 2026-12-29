@@ -59,9 +59,9 @@ pub enum ImportError {
 #[must_use]
 pub fn ripeness_from_field_value(value: &str) -> Option<Ripeness> {
     match value.trim().to_ascii_lowercase().as_str() {
-        "immature" => Some(Ripeness::Immature),
-        "ripe" => Some(Ripeness::Ripe),
-        "past" => Some(Ripeness::Past),
+        "immature fruit/seeds" => Some(Ripeness::Immature),
+        "some fruit/seeds are ripe" | "most fruit/seeds are ripe" => Some(Ripeness::Ripe),
+        "most fruit/seeds have dropped or dispersed" => Some(Ripeness::Past),
         _ => None,
     }
 }
