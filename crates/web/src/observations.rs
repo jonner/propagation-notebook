@@ -20,7 +20,6 @@ use topcoat::{
 
 use crate::{
     actions::{Action, ActionItemType},
-    auth,
     components::{
         action_menu::action_menu,
         badge::{BadgeVariant, badge, badge_variants},
@@ -233,24 +232,18 @@ async fn location_fields(cx: &Cx) -> topcoat::Result<impl View> {
 
     Ok(view! {
         field(
-            field_label(
-                attrs: attributes! { for="obs-location-select" },
-                "Location"
-            )
+            field_label(attrs: attributes! { for="obs-location-select" }, "Location")
             select(
                 attrs: attributes! { id="obs-location-select" name="location_id" },
-                <option
-                    value=""
-                    selected=(default_location.is_none())
-                >
+                <option value="" selected=(default_location.is_none())>
                     "New location…"
                 </option>
+                // data-* fields are coordinates for the location picker to show
+                // on the map when this place is selected
                 for place in places.iter() {
                     <option
                         value=(place.id.to_string())
                         selected=(default_location == Some(place.id))
-                        // coordinates for the location picker to show on
-                        // the map when this place is selected
                         data-lat=(place.latitude.to_string())
                         data-lon=(place.longitude.to_string())
                     >
@@ -261,10 +254,7 @@ async fn location_fields(cx: &Cx) -> topcoat::Result<impl View> {
         )
         <div class="grid grid-cols-2 gap-4">
             field(
-                field_label(
-                    attrs: attributes! { for="obs-latitude-input" },
-                    "Latitude"
-                )
+                field_label(attrs: attributes! { for="obs-latitude-input" }, "Latitude")
                 input(
                     attrs: attributes! {
                         id="obs-latitude-input"
@@ -339,10 +329,7 @@ async fn observation_form_fields(cx: &Cx) -> topcoat::Result<impl View> {
             )
         )
         field(
-            field_label(
-                attrs: attributes! { for="ripeness-select" },
-                "Ripeness"
-            )
+            field_label(attrs: attributes! { for="ripeness-select" }, "Ripeness")
             select(
                 attrs: attributes! { id="ripeness-select" name="ripeness" },
                 for ripeness in Ripeness::iter() {
@@ -443,8 +430,6 @@ pub async fn observation_section(cx: &Cx) -> topcoat::Result<impl View> {
     let taxon_id = *taxon_id(cx)?;
     let observations = list_observations(cx).await?;
     let user = current_user(cx).await;
-    let current_page =
-        href!(regions::taxon_status, region_id: region_id, taxon_id: taxon_id).resolve(cx);
     let create_href = href!(create, region_id: region_id, taxon_id: taxon_id);
 
     Ok(view! {
@@ -465,12 +450,11 @@ pub async fn observation_section(cx: &Cx) -> topcoat::Result<impl View> {
                                     (observation.ripeness.to_string())
                                 )
                                 if observation.source == ObservationSource::Inaturalist
-                                    && let Some(external_id) = observation.external_id.as_ref()
-                                {
+                                    && let Some(external_id) = observation.external_id.as_ref() {
                                     // link the badge to the source observation
                                     <a
                                         href=(format!(
-                                            "https://www.inaturalist.org/observations/{external_id}"
+                                            "https://www.inaturalist.org/observations/{external_id}",
                                         ))
                                         class=(badge_variants(BadgeVariant::Outline))
                                     >
@@ -500,8 +484,9 @@ pub async fn observation_section(cx: &Cx) -> topcoat::Result<impl View> {
                     }
                 </ul>
             }
-            if let Some(user) = user
-                && user.has_permission(PermissionCode::ObservationCreate) {
+            if let Some(_) = user.filter(
+                |u| u.has_permission(PermissionCode::ObservationCreate),
+            ) {
                 card(
                     card_header(
                         card_title("Add an observation")

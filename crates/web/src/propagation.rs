@@ -363,7 +363,7 @@ pub async fn modify(cx: &Cx) -> topcoat::Result<impl View> {
                     card_header(card_title("Procedure details"))
                     card_content(
                         propagation_procedure_form(
-                            procedure: Some(&procedure),
+                            procedure: Some(procedure),
                             attrs: attributes! {
                                 method="POST"
                                 action=(href!(do_modify, propagation_id: procedure.id))
