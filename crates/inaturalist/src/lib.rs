@@ -469,9 +469,12 @@ impl Client {
         let mut observations: Vec<FieldObservation> = Vec::new();
         let (mut page, per_page) = (1, 200);
         let obs_endpoint = API_BASE_URL.join("observations")?;
-        // the field filter is a `field:<name>=<value>` query parameter; an
-        // empty value matches observations with any value of the field
-        let field_param = format!("field:{field}=");
+        // the field filter is a `field:<name>` query parameter whose value
+        // matches the field's value; an empty value matches observations
+        // with any value of the field. The '=' separator must not be part
+        // of the key: it would get percent-encoded and the server would
+        // look for a field with '=' in its name and match nothing.
+        let field_param = format!("field:{field}");
 
         loop {
             let mut builder = self
